@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "sets": [
+    {
+      "id": "hosts-local",
+      "name": "로컬 API",
+      "kind": "hosts",
+      "content": "# Local API\n127.0.0.1 api.devswitch.test auth.devswitch.test\n"
+    },
+    {
+      "id": "hosts-qa",
+      "name": "QA API",
+      "kind": "hosts",
+      "content": "# QA fixture\n192.0.2.10 api.devswitch.test\n"
+    },
+    {
+      "id": "env-dev",
+      "name": "개발 환경",
+      "kind": "environment",
+      "variables": [
+        { "key": "DEVSWITCH_DEMO_MODE", "source": "plain", "value": "dev" },
+        { "key": "DEVSWITCH_DEMO_LABEL", "source": "plain", "value": "Local demo $1" },
+        { "key": "DEVSWITCH_DEMO_EMPTY", "source": "plain", "value": "" }
+      ]
+    },
+    {
+      "id": "env-secret-example",
+      "name": "인증 정보 예시",
+      "kind": "environment",
+      "variables": [
+        { "key": "DEVSWITCH_DEMO_TOKEN", "source": "keychain", "secretRef": "demo-secret-01" }
+      ]
+    }
+  ]
+}
