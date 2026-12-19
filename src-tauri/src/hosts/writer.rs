@@ -1,0 +1,253 @@
+use super::*;
+use std::{
+    io::{self, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
+    },
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+const SCRIPT: &str = include_str!("replace.pl");
+const FAILED: &str = "Hosts 쓰기 실패 · 권한, 파일 변경 및 백업 상태를 확인하세요.";
+const DISCONNECTED: &str = "Hosts 인증 연결 종료 · 적용 상태를 확인하고 다시 시도하세요.";
+
+// Workspace가 마지막 참조를 보유한다. 창이나 모드를 바꿔도 인증은 유지된다.
+#[derive(Clone, Default)]
+pub struct Authorization(Arc<Mutex<Option<Helper>>>);
+
+struct Helper {
+    socket: UnixStream,
+    child: Child,
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+        // 연결을 닫은 뒤 osascript의 정상 종료를 잠시 기다린다.
+        if let Ok(None) = self.child.try_wait() {
+            for _ in 0..20 {
+                if !matches!(self.child.try_wait(), Ok(None)) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn reply(socket: &mut UnixStream) -> io::Result<u8> {
+    let mut byte = [0];
+    socket.read_exact(&mut byte)?;
+    Ok(byte[0])
+}
+
+fn trusted(socket: &UnixStream) -> bool {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: 연결된 소켓의 유효한 fd와 uid_t/gid_t 출력 버퍼.
+    let result = unsafe { libc::getpeereid(socket.as_raw_fd(), &mut uid, &mut gid) };
+    #[cfg(any(test, feature = "smoke"))]
+    let expected = unsafe { libc::geteuid() };
+    #[cfg(not(any(test, feature = "smoke")))]
+    let expected = 0;
+    result == 0 && uid == expected
+}
+
+fn connect(listener: &UnixListener, child: &mut Child) -> Result<UnixStream> {
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        if child.try_wait().map_err(|_| FAILED)?.is_some() {
+            let mut output = String::new();
+            child
+                .stdout
+                .take()
+                .unwrap()
+                .read_to_string(&mut output)
+                .map_err(|_| FAILED)?;
+            return Err(if output.trim() == "cancel" {
+                "인증을 취소해 Hosts를 변경하지 않았습니다."
+            } else {
+                FAILED
+            }
+            .into());
+        }
+        if Instant::now() > deadline {
+            return Err("Hosts 인증 시간이 초과됐습니다.".into());
+        }
+        match listener.accept() {
+            Ok((mut socket, _)) if trusted(&socket) => {
+                socket.set_nonblocking(false).map_err(|_| FAILED)?;
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .map_err(|_| FAILED)?;
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(10)))
+                    .map_err(|_| FAILED)?;
+                if reply(&mut socket).ok() == Some(b'R') {
+                    return Ok(socket);
+                }
+                return Err(FAILED.into());
+            }
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(40))
+            }
+            Err(_) => return Err(FAILED.into()),
+        }
+    }
+}
+
+impl Hosts {
+    fn start_helper(&self) -> Result<Helper> {
+        #[cfg(any(test, feature = "smoke"))]
+        let (source, authorization) = {
+            // 테스트 바이너리에는 관리자 인증 경로가 없다.
+            let dir = self
+                .path
+                .parent()
+                .unwrap()
+                .canonicalize()
+                .map_err(|_| FAILED)?;
+            let path = dir.to_str().ok_or(FAILED)?;
+            if !dir.starts_with(std::env::temp_dir().canonicalize().map_err(|_| FAILED)?)
+                || path.contains(['\'', '\\', '\n'])
+            {
+                return Err(FAILED.into());
+            }
+            (
+                SCRIPT
+                    .replace("'/private/etc'", &format!("'{path}'"))
+                    .replace("$dir/hosts", "$dir/mock-hosts"),
+                "",
+            )
+        };
+        #[cfg(not(any(test, feature = "smoke")))]
+        let (source, authorization) = (
+            SCRIPT.to_owned(),
+            " with administrator privileges with prompt \"DevSwitch: 앱 종료까지 시스템 Hosts 변경 허용\"",
+        );
+        let dir = tempfile::Builder::new()
+            .prefix("devswitch-")
+            .rand_bytes(20)
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .map_err(|_| FAILED)?;
+        let path = dir.path().join("ipc");
+        let listener = UnixListener::bind(&path).map_err(|_| FAILED)?;
+        listener.set_nonblocking(true).map_err(|_| FAILED)?;
+        // 셸에는 내장 프로그램과 임시 소켓 위치, 앱 PID만 전달한다.
+        let literal = source
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\" & linefeed & \"");
+        let script = format!(
+            r#"set programText to "{literal}"
+set cmd to "/usr/bin/perl -T -e " & quoted form of programText & " -- " & quoted form of "{}" & " {}"
+try
+    do shell script cmd{authorization}
+    return "ok"
+on error number codeNumber
+    if codeNumber is -128 then return "cancel"
+    return "failed"
+end try"#,
+            path.display(),
+            std::process::id()
+        );
+        let mut child = Command::new("/usr/bin/osascript")
+            .arg("-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| FAILED)?;
+        let result = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .map_err(|_| FAILED.to_string());
+        match result.and_then(|_| connect(&listener, &mut child)) {
+            Ok(socket) => Ok(Helper { socket, child }),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(e)
+            }
+        }
+    }
+
+    pub(super) fn write(&self, before: &[u8], range: Range<usize>, block: &str) -> Result<()> {
+        let mut slot = self.auth.0.lock().map_err(|_| DISCONNECTED)?;
+        // 쓰기 전만 재연결한다. 결과가 불명확한 변경을 자동 재전송하지 않는다.
+        if let Some(helper) = slot.as_mut() {
+            if helper
+                .socket
+                .write_all(b"ping\n")
+                .and_then(|_| reply(&mut helper.socket))
+                .ok()
+                != Some(b'R')
+            {
+                *slot = None;
+            }
+        }
+        if slot.is_none() {
+            #[cfg(test)]
+            if self.cancel {
+                return Err("인증 취소".into());
+            }
+            *slot = Some(self.start_helper()?);
+        }
+        let socket = &mut slot.as_mut().unwrap().socket;
+        let request = format!(
+            "{} {} {} {}\n",
+            digest(before),
+            range.start,
+            range.len(),
+            hex(block.as_bytes())
+        );
+        match socket
+            .write_all(request.as_bytes())
+            .and_then(|_| reply(socket))
+        {
+            Ok(b'Y') => Ok(()),
+            Ok(b'N') => Err(FAILED.into()),
+            _ => {
+                *slot = None;
+                Err(DISCONNECTED.into())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn connection_loss_exits_helper_and_requires_new_authorization() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = Hosts::open(dir.path()).unwrap();
+        let mut helper = h.start_helper().unwrap();
+        helper.socket.shutdown(std::net::Shutdown::Both).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while helper.child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(20));
+        }
+        *h.auth.0.lock().unwrap() = Some(helper);
+        h.cancel = true;
+        let original = h.read().unwrap();
+        assert!(h
+            .write(&original, original.len()..original.len(), "")
+            .unwrap_err()
+            .contains("취소"));
+        assert_eq!(h.read().unwrap(), original);
+    }
+}

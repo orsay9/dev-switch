@@ -26,6 +26,7 @@ pub struct Session<E> {
     path: PathBuf,
     journal: Journal,
     env: E,
+    hosts: crate::hosts::Hosts,
     errors: BTreeMap<String, String>,
     _lock: File,
 }
@@ -79,6 +80,10 @@ fn entries(set: &Set) -> Result<BTreeMap<String, String>> {
 }
 
 impl<E: Environment> Session<E> {
+    pub fn with_authorization(mut self, auth: &crate::hosts::Authorization) -> Self {
+        self.hosts.auth = auth.clone();
+        self
+    }
     pub fn zsh_status(&self, home: &std::path::Path) -> Result<bool> {
         zsh::status(&self.path, home)
     }
@@ -86,7 +91,7 @@ impl<E: Environment> Session<E> {
         zsh::configure(&self.path, home, enable)
     }
     pub fn has_records(&self) -> bool {
-        !self.journal.is_empty()
+        !self.journal.is_empty() || !self.hosts.ids().is_ok_and(|ids| ids.is_empty())
     }
     pub fn open(path: PathBuf, env: E) -> Result<Self> {
         fs::create_dir_all(&path).map_err(|_| "Mac 설정 폴더를 만들 수 없습니다.")?;
@@ -109,7 +114,9 @@ impl<E: Environment> Session<E> {
             _ => return Err("Mac 설정 읽기 실패".into()),
         };
         for set in &config.sets {
-            entries(set)?;
+            if matches!(set.data, Data::Environment { .. }) {
+                entries(set)?;
+            }
         }
         let journal: Journal = match fs::read(path.join("recovery.json")) {
             Ok(raw) => serde_json::from_slice(&raw)
@@ -135,6 +142,7 @@ impl<E: Environment> Session<E> {
             }
         }
         Ok(Self {
+            hosts: crate::hosts::Hosts::open(&path)?,
             config,
             path,
             journal,
@@ -166,13 +174,18 @@ impl<E: Environment> Session<E> {
     pub fn edit(&mut self, id: String, draft: Option<Set>) -> Result<()> {
         let mut next = self.config.clone();
         if let Some(set) = &draft {
-            entries(set)?;
+            if matches!(set.data, Data::Environment { .. }) {
+                entries(set)?;
+            }
         }
         if id.is_empty() {
             next.sets.push(draft.ok_or("세트가 없습니다.")?);
         } else {
             let old = self.find(&id)?;
-            if self.journal.contains_key(&id) && draft.as_ref().is_none_or(|s| s.data != old.data) {
+            if (self.journal.contains_key(&id)
+                || (matches!(old.data, Data::Hosts { .. }) && self.hosts.ids()?.contains(&id)))
+                && draft.as_ref().is_none_or(|s| s.data != old.data)
+            {
                 return Err("먼저 세트를 끄고 복원 상태를 확인하세요.".into());
             }
             if let Some(new) = draft {
@@ -207,7 +220,25 @@ impl<E: Environment> Session<E> {
             self.env.session().ok()
         };
         let mut rows = Vec::new();
+        let status = self
+            .config
+            .sets
+            .iter()
+            .any(|s| matches!(s.data, Data::Hosts { .. }))
+            .then(|| self.hosts.status(&self.config));
+        let recorded = self.hosts.ids().unwrap_or_default();
         for set in &self.config.sets {
+            if matches!(set.data, Data::Hosts { .. }) {
+                let (enabled, issue) = match status.as_ref().unwrap() {
+                    Ok(ids) => (ids.contains(&set.id), None),
+                    Err(reason) => (recorded.contains(&set.id), Some(reason)),
+                };
+                rows.push(serde_json::json!({
+                    "id":set.id,"name":set.name,"kind":"hosts","data":set.data,
+                    "enabled":enabled,"attention":issue.is_some(),"message":issue.or(self.errors.get(&set.id))
+                }));
+                continue;
+            }
             let active = self.journal.get(&set.id);
             let mut issues = Vec::new();
             if let Some(records) = active {
@@ -248,15 +279,34 @@ impl<E: Environment> Session<E> {
     pub fn switch(&mut self, id: &str, target: bool) -> Result<()> {
         self.find(id)?;
         self.check_config()?;
-        self.errors
-            .retain(|k, _| self.journal.contains_key(k) && k != id);
-        let result = if target {
+        let is_hosts = matches!(self.find(id)?.data, Data::Hosts { .. });
+        self.errors.remove(id);
+        let result = if is_hosts {
+            self.hosts.change(&self.config, Some((id, target)))
+        } else if target {
             self.enable(id)
         } else {
             self.restore(id)
         };
         if let Err(message) = &result {
             self.errors.insert(id.into(), message.clone());
+        } else if !target {
+            // 같은 종류의 꺼진 세트에 남은 충돌 안내만 정리한다.
+            // 모두 끄기에서 복원에 실패한 세트의 오류는 유지한다.
+            let active_hosts = self.hosts.ids().ok();
+            self.errors.retain(|key, _| {
+                let host = self
+                    .config
+                    .sets
+                    .iter()
+                    .any(|s| s.id == *key && matches!(s.data, Data::Hosts { .. }));
+                host != is_hosts
+                    || if host {
+                        active_hosts.as_ref().is_none_or(|ids| ids.contains(key))
+                    } else {
+                        self.journal.contains_key(key)
+                    }
+            });
         }
         result
     }
@@ -432,6 +482,27 @@ impl<E: Environment> Session<E> {
     pub fn disable_all(&mut self) -> Result<()> {
         let ids: Vec<_> = self.journal.keys().cloned().collect();
         let mut failed = 0;
+        // 여러 Hosts 세트도 한 번의 인증으로 해제한다.
+        if self
+            .config
+            .sets
+            .iter()
+            .any(|s| matches!(s.data, Data::Hosts { .. }))
+            || !self.hosts.ids().is_ok_and(|ids| ids.is_empty())
+        {
+            if let Err(reason) = self
+                .check_config()
+                .and_then(|_| self.hosts.change(&self.config, None))
+            {
+                for id in self.hosts.ids().unwrap_or_default() {
+                    self.errors.insert(id, reason.clone());
+                    failed += 1;
+                }
+                failed = failed.max(1);
+            } else {
+                self.errors.retain(|id, _| self.journal.contains_key(id));
+            }
+        }
         for id in ids {
             if self.switch(&id, false).is_err() {
                 failed += 1;

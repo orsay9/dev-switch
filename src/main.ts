@@ -73,7 +73,7 @@ function render() {
   banner.textContent = live
     ? linked
       ? "Mac 세션 · 새 zsh 탭 연동 · 종료 후 유지"
-      : "Mac 세션 · 새 앱 대상 · 종료 후 유지"
+      : "Mac 세션 · Hosts는 시스템 전체 · 종료 후 유지"
     : "데모 · Mac 설정은 바뀌지 않음";
   if (manager) {
     const mode = document.querySelector<HTMLButtonElement>("#mode")!;
@@ -247,13 +247,13 @@ function renderEditor() {
     dirty = false;
     if (selected === undefined) {
       article.append(
-        element("h2", live ? "Mac 세션 환경변수" : "세트를 선택하세요."),
+        element("h2", live ? "Mac 세션 설정" : "세트를 선택하세요."),
       );
       if (live)
         article.append(
           element(
             "p",
-            "새 세트에 일반 변수만 등록하세요. 새로 실행한 앱에 전달될 수 있으며 기존 터미널과 IDE는 이전 값을 사용할 수 있습니다. 기존의 비어 있지 않은 값은 덮어쓰지 않습니다. 종료해도 유지되며 ‘모두 끄기’로 복원합니다.",
+            "Hosts는 모든 사용자에게 적용되며 앱 실행 후 첫 변경 시 관리자 인증이 필요합니다. 일반 변수는 로그인 세션에 등록됩니다. 새로 실행한 앱에 전달될 수 있으며 기존 터미널과 IDE는 이전 값을 사용할 수 있습니다. 기존의 비어 있지 않은 값은 덮어쓰지 않습니다. 종료해도 유지되며 ‘모두 끄기’로 복원합니다.",
           ),
         );
       return;
@@ -271,7 +271,7 @@ function renderEditor() {
     for (const [value, label] of Object.entries(kinds))
       kind.add(new Option(label, value));
     kind.value = row?.kind ?? (live ? "environment" : "hosts");
-    kind.disabled = live || !!row;
+    kind.disabled = !!row;
     const title = element("div", "", "title");
     title.append(name, kind);
     const fields = element("fieldset");
@@ -299,7 +299,7 @@ function renderEditor() {
     else addVar();
     function showFields() {
       if (kind.value === "hosts")
-        fields.replaceChildren(element("h3", "IP 주소와 호스트 이름"), hosts);
+        fields.replaceChildren(element("h3", live ? "Hosts · 시스템 전체 · 앱 실행 후 첫 변경 시 관리자 인증" : "IP 주소와 호스트 이름"), hosts);
       else
         fields.replaceChildren(
           element(
@@ -397,7 +397,9 @@ function renderEditor() {
   );
   if (!row.attention)
     testing.append(button(row.enabled ? "끄기" : "켜기", () => switchSet(row)));
-  if (live && row.attention) {
+  if (live && row.attention && row.kind === "hosts" && row.enabled)
+    testing.append(button("해제 재시도", () => switchSet(row)));
+  if (live && row.attention && row.kind === "environment") {
     testing.append(
       button("복원 재시도", () => switchSet(row)),
       button("기록 해제…", () =>
@@ -413,7 +415,7 @@ function renderEditor() {
     testing.append(
       element(
         "p",
-        "이미 실행 중인 앱·셸에는 소급되지 않습니다. IntelliJ 실행 경로는 별도 확인이 필요합니다.",
+        row.kind === "hosts" ? "Hosts 파일 반영 후에도 이름 해석 캐시와 기존 연결은 유지될 수 있습니다." : "이미 실행 중인 앱·셸에는 소급되지 않습니다. IntelliJ 실행 경로는 별도 확인이 필요합니다.",
       ),
     );
   if (!live && !row.enabled) {
@@ -449,7 +451,7 @@ if (manager) {
     confirmAction(
       live
         ? "데모로 돌아갑니다. Mac 세트 정의와 새 탭 연동 설정은 별도로 유지됩니다."
-        : "데모 상태는 초기화됩니다. Mac 세션에서 켠 일반 변수는 새 앱에 전달될 수 있고 종료 후에도 유지됩니다. 값은 평문으로 저장되고 명령 인자에 노출됩니다. 토큰 등 비밀값은 입력하지 마세요.",
+        : "데모 상태는 초기화됩니다. Hosts는 앱 실행 후 첫 변경 시 관리자 인증을 거쳐 시스템 전체에 적용되며 종료 후에도 유지됩니다. Mac 세션에서 켠 일반 변수는 새 앱에 전달될 수 있고 종료 후에도 유지됩니다. 값은 평문으로 저장되고 명령 인자에 노출됩니다. 토큰 등 비밀값은 입력하지 마세요.",
       live ? "데모로 전환" : "Mac 세션 사용",
       () => change({ action: "mode", target: !live }),
     );

@@ -93,6 +93,20 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 click(&panel, "#off");
                 wait(&editor, "!document.querySelector('fieldset').disabled");
                 println!("PASS: separate Mac collection, save, toggle, restore (memory)");
+                click(&editor, "#add");
+                eval(&editor,"document.querySelector('.title input').value='Local API';document.querySelector('select').value='hosts';document.querySelector('select').dispatchEvent(new Event('change'));document.querySelector('textarea').value='127.0.0.1 smoke.test';true");
+                click(&editor, ".primary");
+                wait(&editor, "document.querySelectorAll('.pick').length===2");
+                click(&editor, ".testing button");
+                wait(&editor, "document.querySelector('fieldset').disabled");
+                let file = dir.join("session/mock-hosts");
+                assert!(std::fs::read_to_string(&file)
+                    .unwrap()
+                    .contains("smoke.test"));
+                click(&panel, "#off");
+                wait(&editor, "!document.querySelector('fieldset').disabled");
+                assert_eq!(std::fs::read(&file).unwrap(), b"127.0.0.1 localhost");
+                println!("PASS: Hosts editor, apply and restore (temporary file)");
                 return;
             }
             wait(&panel, "document.querySelectorAll('.toggle').length===4");

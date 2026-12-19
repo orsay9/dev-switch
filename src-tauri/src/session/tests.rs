@@ -139,7 +139,7 @@ fn never_restore_into_new_login_or_after_unconfirmed_write() {
 }
 
 #[test]
-fn reject_secrets_and_hosts_before_saving() {
+fn reject_secrets_and_invalid_hosts_before_saving() {
     let (_dir, mut s) = fixture();
     for k in [
         "MY_API_TOKEN",
@@ -152,7 +152,7 @@ fn reject_secrets_and_hosts_before_saving() {
     }
     let mut host = set("host", &[]);
     host.data = Data::Hosts {
-        content: "127.0.0.1 demo.test".into(),
+        content: "127.0.0.999 demo.test".into(),
     };
     assert!(s.edit("".into(), Some(host)).is_err());
     assert_eq!(s.rows().unwrap().len(), 1);
@@ -289,4 +289,49 @@ fn mac_new_zsh() {
     check(Some(""), Some(DEV));
     s.disable_all().unwrap();
     check(Some(DEV), Some(""));
+}
+
+#[test]
+fn hosts_and_environment_restore_independently() {
+    let (_dir, mut s) = fixture();
+    let mut host = set("host", &[]);
+    host.data = Data::Hosts {
+        content: "127.0.0.1 api.example.test".into(),
+    };
+    s.edit("".into(), Some(host.clone())).unwrap();
+    s.switch("host", true).unwrap();
+    s.switch("dev", true).unwrap();
+    host.name = "new".into();
+    s.edit("host".into(), Some(host)).unwrap();
+    assert!(s.edit("host".into(), None).is_err());
+    s.hosts.auth = crate::hosts::Authorization::default();
+    s.hosts.cancel = true;
+    assert!(s.disable_all().is_err());
+    assert!(s.env.values.borrow().is_empty());
+    assert!(s.has_records());
+    assert_eq!(s.rows().unwrap()[1]["enabled"], true);
+    assert!(s.rows().unwrap()[1]["message"].is_string());
+    s.hosts.cancel = false;
+    s.disable_all().unwrap();
+    assert!(!s.has_records());
+}
+
+#[test]
+fn releasing_owner_clears_stale_conflicts() {
+    let (_dir, mut s) = fixture();
+    s.edit("".into(), Some(set("qa", &[("A", "qa")]))).unwrap();
+    for id in ["first", "second"] {
+        let mut host = set(id, &[]);
+        host.data = Data::Hosts {
+            content: "127.0.0.1 api.example.test".into(),
+        };
+        s.edit("".into(), Some(host)).unwrap();
+    }
+    for (owner, blocked, index) in [("dev", "qa", 1usize), ("first", "second", 3)] {
+        s.switch(owner, true).unwrap();
+        assert!(s.switch(blocked, true).is_err());
+        assert!(s.rows().unwrap()[index]["message"].is_string());
+        s.switch(owner, false).unwrap();
+        assert!(s.rows().unwrap()[index]["message"].is_null());
+    }
 }

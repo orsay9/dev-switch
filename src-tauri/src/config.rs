@@ -74,6 +74,18 @@ impl Set {
             Data::Hosts { content } => {
                 for (i, line) in content.lines().enumerate() {
                     let error = |reason: &str| format!("{}행: {reason}", i + 1);
+                    if line.contains('\r')
+                        || line
+                            .split('#')
+                            .next()
+                            .unwrap()
+                            .chars()
+                            .any(|c| c.is_whitespace() && !matches!(c, ' ' | '\t'))
+                    {
+                        return Err(error(
+                            "공백과 탭으로 구분하고 LF 또는 CRLF로 줄을 바꾸세요.",
+                        ));
+                    }
                     let normalized = line
                         .split_whitespace()
                         .collect::<Vec<_>>()

@@ -1,0 +1,212 @@
+use super::*;
+fn config() -> Config {
+    Config::parse(r##"{"version":1,"sets":[
+        {"kind":"hosts","id":"a","name":"A","content":"# ' $(false) $HOME\r\n127.0.0.1\tA.test alias.TEST.\n"},
+        {"kind":"hosts","id":"b","name":"B","content":"::1 b.test"},
+        {"kind":"hosts","id":"c","name":"C","content":"::1 ALIAS.test"}
+    ]}"##).unwrap()
+}
+#[test]
+fn round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Hosts::open(dir.path()).unwrap();
+    let original = b"# \xff\r\n\r\n127.0.0.1 localhost";
+    fs::write(&h.path, original).unwrap();
+    let c = config();
+    h.change(&c, Some(("a", true))).unwrap();
+    assert_eq!(
+        fs::read(dir.path().join(".devswitch-backup/previous")).unwrap(),
+        original
+    );
+    assert!(h
+        .change(&c, Some(("c", true)))
+        .unwrap_err()
+        .contains("alias.test"));
+    h.change(&c, Some(("b", true))).unwrap();
+    h.change(&c, Some(("a", false))).unwrap();
+    assert_eq!(h.status(&c).unwrap(), BTreeSet::from(["b".into()]));
+    h.change(&c, None).unwrap();
+    assert_eq!(h.read().unwrap(), original);
+}
+
+#[test]
+fn reject_unowned_markers_manual_alias_and_tampering() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Hosts::open(dir.path()).unwrap();
+    let c = config();
+    for input in [
+        "# BEGIN DEVSWITCH\n",
+        "# END DEVSWITCH\n",
+        "# begin  devswitch\n# END DEVSWITCH\n",
+        "::1 other ALIAS.TEST. # hi\n",
+    ] {
+        fs::write(&h.path, input).unwrap();
+        assert!(h.change(&c, Some(("a", true))).is_err());
+        assert_eq!(h.read().unwrap(), input.as_bytes());
+    }
+    fs::write(&h.path, "").unwrap();
+    h.change(&c, Some(("a", true))).unwrap();
+    let saved = fs::read_to_string(&h.path).unwrap();
+    for edit in [
+        saved.replace("A.test", "external.test"),
+        saved.replace(END, ""),
+        saved.repeat(2),
+    ] {
+        fs::write(&h.path, &edit).unwrap();
+        assert!(h.status(&c).is_err());
+        assert!(h.change(&c, None).is_err());
+        assert_eq!(h.read().unwrap(), edit.as_bytes());
+    }
+    fs::write(&h.path, &saved).unwrap();
+    fs::remove_file(&h.record).unwrap();
+    assert!(h.change(&c, None).is_err());
+    assert_eq!(h.read().unwrap(), saved.as_bytes());
+}
+
+#[test]
+fn preserve_both_sides_after_restart_and_reject_stale_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Hosts::open(dir.path()).unwrap();
+    let c = config();
+    h.change(&c, Some(("b", true))).unwrap();
+    let old = h.read().unwrap();
+    let (_, range, _) = h.resolve(&c, &old).unwrap();
+    let edited = [b"# front\r\n".as_slice(), &old, b"::1 added.test\n"].concat();
+    fs::write(&h.path, &edited).unwrap();
+    assert!(h.write(&old, range, "").is_err());
+    assert_eq!(h.read().unwrap(), edited);
+    let reopened = Hosts::open(dir.path()).unwrap();
+    reopened.change(&c, None).unwrap();
+    assert_eq!(
+        h.read().unwrap(),
+        b"# front\r\n127.0.0.1 localhost\n::1 added.test\n"
+    );
+}
+
+#[test]
+fn cancelled_or_failed_write_keeps_file_and_record() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Hosts::open(dir.path()).unwrap();
+    let c = config();
+    let original = h.read().unwrap();
+    h.cancel = true;
+    assert!(h
+        .change(&c, Some(("b", true)))
+        .unwrap_err()
+        .contains("취소"));
+    h.cancel = false;
+    fs::set_permissions(&h.path, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::write(dir.path().join(".devswitch-backup"), "occupied").unwrap();
+    assert!(h.change(&c, Some(("b", true))).is_err());
+    assert!(h.ids().unwrap().is_empty());
+    assert_eq!(h.read().unwrap(), original);
+    assert_eq!(
+        fs::metadata(&h.path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+}
+
+#[test]
+fn pending_record_recovers_only_after_matching_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Hosts::open(dir.path()).unwrap();
+    let c = config();
+    let before = h.read().unwrap();
+    h.change(&c, Some(("b", true))).unwrap();
+    let after = h.read().unwrap();
+    let next = h.load().unwrap().current;
+    h.save(&State {
+        current: Owned::default(),
+        verify: false,
+        pending: Some((next, digest(&after))),
+    })
+    .unwrap();
+    assert!(h.resolve(&c, &before).unwrap().0.ids.is_empty());
+    assert!(h.resolve(&c, &after).unwrap().0.ids.contains("b"));
+    assert!(h
+        .resolve(&c, &[after, b"# changed".to_vec()].concat())
+        .is_err());
+}
+
+#[test]
+fn preserve_owner_mode_and_acl() {
+    use std::{os::unix::fs::MetadataExt, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let h = Hosts::open(dir.path()).unwrap();
+    assert!(Command::new("/bin/chmod")
+        .args(["+a", "everyone allow read"])
+        .arg(&h.path)
+        .status()
+        .unwrap()
+        .success());
+    let fingerprint = || {
+        let meta = fs::metadata(&h.path).unwrap();
+        let out = Command::new("/bin/ls")
+            .arg("-ledn")
+            .arg(&h.path)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let acl = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!acl.is_empty());
+        (meta.uid(), meta.gid(), meta.mode(), acl)
+    };
+    let before = fingerprint();
+    let c = config();
+    h.change(&c, Some(("a", true))).unwrap();
+    assert_eq!(fingerprint(), before);
+    h.change(&c, None).unwrap();
+    assert_eq!(fingerprint(), before);
+}
+
+#[test]
+fn unverified_write_is_not_reported_as_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Hosts::open(dir.path()).unwrap();
+    let c = config();
+    h.change(&c, Some(("b", true))).unwrap();
+    let mut state = h.load().unwrap();
+    state.verify = true;
+    h.save(&state).unwrap();
+    assert!(h.status(&c).is_err());
+    h.change(&c, None).unwrap();
+    assert!(h.status(&c).unwrap().is_empty());
+}
+
+#[test]
+fn authorization_scope_is_app_not_switch_or_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Authorization::default();
+    let c = config();
+    let mut first = Hosts::open(dir.path()).unwrap();
+    first.auth = auth.clone();
+    first.cancel = true;
+    // 충돌·조회·이미 꺼진 항목은 인증하지 않는다.
+    first.status(&c).unwrap();
+    first.change(&c, None).unwrap();
+    assert!(first.change(&c, Some(("a", true))).is_err());
+    first.cancel = false;
+    first.change(&c, Some(("a", true))).unwrap();
+    first.cancel = true; // 새 인증을 시도하면 실패하도록 고정한다.
+    first.change(&c, Some(("b", true))).unwrap();
+    first.change(&c, None).unwrap();
+    drop(first);
+    let mut reopened = Hosts::open(dir.path()).unwrap();
+    reopened.auth = auth.clone();
+    reopened.cancel = true;
+    reopened.change(&c, Some(("a", true))).unwrap();
+    drop(reopened);
+    drop(auth);
+    let mut restarted = Hosts::open(dir.path()).unwrap();
+    restarted.cancel = true;
+    assert!(restarted.change(&c, None).unwrap_err().contains("취소"));
+    assert!(restarted.status(&c).unwrap().contains("a"));
+    restarted.cancel = false;
+    restarted.change(&c, None).unwrap();
+}

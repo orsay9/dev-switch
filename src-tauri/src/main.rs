@@ -1,5 +1,6 @@
 mod config;
 mod environment;
+mod hosts;
 mod session;
 #[cfg(feature = "smoke")]
 mod smoke;
@@ -20,6 +21,7 @@ enum Mode {
     Live(session::Session<Backend>),
 }
 struct Workspace {
+    auth: hosts::Authorization,
     demo_path: std::path::PathBuf,
     home: std::path::PathBuf,
     mode: Mode,
@@ -27,19 +29,21 @@ struct Workspace {
 impl Workspace {
     fn open(demo_path: std::path::PathBuf, home: std::path::PathBuf) -> Result<Self> {
         let dir = demo_path.parent().unwrap();
+        let auth = hosts::Authorization::default();
         let mode = if dir
             .join("use-session")
             .try_exists()
             .map_err(|_| "모드 확인 실패")?
         {
-            Mode::Live(session::Session::open(
-                dir.with_file_name("session"),
-                Backend::default(),
-            )?)
+            Mode::Live(
+                session::Session::open(dir.with_file_name("session"), Backend::default())?
+                    .with_authorization(&auth),
+            )
         } else {
             Mode::Demo(Demo::open(demo_path.clone())?)
         };
         Ok(Self {
+            auth,
             demo_path,
             home,
             mode,
@@ -51,7 +55,8 @@ impl Workspace {
         self.mode = match (&self.mode, live) {
             (Mode::Demo(_), true) => {
                 let session =
-                    session::Session::open(dir.with_file_name("session"), Backend::default())?;
+                    session::Session::open(dir.with_file_name("session"), Backend::default())?
+                        .with_authorization(&self.auth);
                 std::fs::write(marker, b"session").map_err(|_| "모드 저장 실패")?;
                 Mode::Live(session)
             }
