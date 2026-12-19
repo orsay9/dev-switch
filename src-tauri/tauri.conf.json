@@ -1,0 +1,40 @@
+{
+  "productName": "DevSwitch",
+  "version": "0.1.0",
+  "identifier": "app.devswitch.demo",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "switcher",
+        "title": "DevSwitch",
+        "width": 348,
+        "height": 432,
+        "visible": false,
+        "decorations": false,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true
+      },
+      {
+        "label": "manager",
+        "title": "DevSwitch 설정",
+        "width": 860,
+        "height": 580,
+        "minWidth": 700,
+        "minHeight": 480,
+        "center": true,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": { "active": true, "targets": ["app"], "icon": ["icons/icon.icns","icons/icon.png"] }
+}

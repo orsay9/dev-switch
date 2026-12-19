@@ -1,0 +1,21 @@
+[package]
+name = "devswitch"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+sha2 = "0.11"
+
+[features]
+smoke = ["dep:objc2-app-kit", "dep:objc2-foundation"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSEvent", "NSGraphicsContext", "NSStatusItem", "NSStatusBarButton", "NSWindow", "NSView", "NSResponder", "NSButton", "NSControl"] }
+objc2-foundation = { version = "0.3", optional = true, default-features = false }

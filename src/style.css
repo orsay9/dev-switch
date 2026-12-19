@@ -1,0 +1,300 @@
+:root {
+  font:
+    13px -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  color: #203731;
+  background: #f8faf9;
+  --green: #117553;
+  --line: #dee7e3;
+}
+* {
+  box-sizing: border-box;
+}
+body,
+h2,
+h3,
+p {
+  margin: 0;
+}
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  padding: 8px 11px;
+}
+button {
+  cursor: pointer;
+  font-weight: 500;
+}
+button:hover:not(:disabled) {
+  background: #e3efe9;
+}
+button:disabled,
+fieldset:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+:focus-visible {
+  outline: 2px solid #2b9e77;
+  outline-offset: 1px;
+}
+main,
+aside,
+section,
+article {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+main {
+  height: 100vh;
+}
+.panel,
+aside {
+  padding: 17px 16px 12px;
+}
+header,
+.line,
+.pick,
+footer,
+.title,
+.actions,
+.pair {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+header {
+  justify-content: space-between;
+}
+b {
+  font-size: 18px;
+  letter-spacing: -0.6px;
+}
+#count,
+.on {
+  color: var(--green);
+  font-weight: 600;
+}
+.demo {
+  color: #4c6960;
+  font-size: 12px;
+  margin: 6px 0 10px;
+}
+nav,
+article {
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+h3 {
+  font-size: 11px;
+  color: #557269;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  margin: 12px 0 5px;
+}
+.block {
+  padding: 6px 0;
+}
+.line {
+  min-height: 28px;
+}
+.name {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  font-weight: 500;
+}
+small,
+p {
+  color: #63776f;
+  font-size: 12px;
+}
+p,
+output,
+h2 {
+  overflow-wrap: anywhere;
+}
+p {
+  margin: 5px 0;
+  line-height: 1.45;
+}
+.toggle {
+  border: 0;
+  padding: 3px;
+  background: #ccd6d2;
+  width: 37px;
+  border-radius: 20px;
+}
+.toggle:after {
+  display: block;
+  content: "";
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #0002;
+}
+.toggle[aria-checked="true"],
+.primary {
+  background: var(--green);
+  color: white;
+}
+.toggle[aria-checked="true"]:after {
+  margin-left: auto;
+}
+button.toggle:hover:not(:disabled),
+button.primary:hover {
+  background: #429b7b;
+}
+footer {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  gap: 4px;
+}
+footer button {
+  background: none;
+  border: none;
+}
+footer button:first-child {
+  margin-right: auto;
+  color: var(--green);
+}
+output,
+.warning,
+.danger {
+  color: #ac462c;
+}
+output {
+  font-size: 12px;
+  max-height: 48px;
+  overflow: auto;
+}
+output:not(:empty) {
+  padding: 6px 0;
+}
+.manager {
+  flex-direction: row;
+}
+aside {
+  width: 238px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--line);
+}
+aside .block {
+  padding: 1px 0;
+}
+.pick {
+  width: 100%;
+  border: none;
+  background: none;
+  padding: 10px;
+}
+.selected {
+  background: #dcefe6;
+  color: #0e664a;
+}
+section {
+  background: white;
+  padding: 26px;
+  flex: 1;
+}
+article {
+  padding: 3px;
+}
+.title input {
+  flex: 1;
+  font-size: 17px;
+  font-weight: 600;
+  min-width: 0;
+}
+fieldset {
+  border: 0;
+  padding: 10px 0;
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+}
+textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 180px;
+  height: 38vh;
+  font:
+    13px/1.7 ui-monospace,
+    monospace;
+  background: #f8faf9;
+}
+.pair {
+  margin-bottom: 8px;
+}
+.pair input {
+  min-width: 0;
+  flex: 1;
+  font:
+    12px ui-monospace,
+    monospace;
+}
+.actions {
+  justify-content: flex-end;
+}
+.danger {
+  margin-right: auto;
+}
+.primary {
+  padding-inline: 24px;
+}
+.testing:not(:empty) {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 8px;
+}
+.testing button {
+  font-size: 12px;
+  margin: 4px 6px 0 0;
+}
+dialog {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 22px;
+  box-shadow: 0 12px 52px #102d2626;
+}
+dialog p {
+  font-size: 14px;
+  color: #203731;
+  margin: 0 0 20px;
+}
+dialog::backdrop {
+  background: #13271f40;
+}
+#mode {
+  margin-top: 8px;
+  color: var(--green);
+}
+.demo.live {
+  color: #975119;
+  font-weight: 600;
+}
+dialog {
+  max-width: 410px;
+}
+dialog p,
+article > p {
+  line-height: 1.65;
+}
+article > p {
+  margin-top: 12px;
+}
+#zsh {
+  margin-top: 8px;
+}

@@ -1,0 +1,449 @@
+pub mod zsh;
+use crate::{
+    config::{Config, Data, Result, Set},
+    environment::Environment,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::{self, File},
+    path::PathBuf,
+};
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    session: String,
+    // 기존 값이 비어 있지 않으면 변경 자체를 거부한다.
+    empty: bool,
+    confirmed: bool,
+    written: String,
+}
+type Journal = BTreeMap<String, BTreeMap<String, Record>>;
+
+pub struct Session<E> {
+    config: Config,
+    path: PathBuf,
+    journal: Journal,
+    env: E,
+    errors: BTreeMap<String, String>,
+    _lock: File,
+}
+
+fn entries(set: &Set) -> Result<BTreeMap<String, String>> {
+    if set.locked() || !matches!(set.data, Data::Environment { .. }) {
+        return Err("Mac 세션은 일반 환경변수만 지원합니다.".into());
+    }
+    let mut vars = BTreeMap::new();
+    for (label, value) in set.entries()? {
+        let key = label.strip_prefix("env:").ok_or("환경변수만 지원합니다.")?;
+        let upper = key.to_ascii_uppercase();
+        if [
+            "TOKEN",
+            "SECRET",
+            "PASSWORD",
+            "PASSWD",
+            "API_KEY",
+            "APIKEY",
+            "PRIVATE_KEY",
+            "CREDENTIAL",
+        ]
+        .iter()
+        .any(|s| upper.contains(s))
+        {
+            return Err(format!("{key} · 인증 정보는 등록할 수 없습니다."));
+        }
+        if matches!(
+            upper.as_str(),
+            "PATH"
+                | "HOME"
+                | "SHELL"
+                | "USER"
+                | "TMPDIR"
+                | "ENV"
+                | "BASH_ENV"
+                | "ZDOTDIR"
+                | "JAVA_TOOL_OPTIONS"
+                | "JDK_JAVA_OPTIONS"
+                | "_JAVA_OPTIONS"
+                | "NODE_OPTIONS"
+        ) || upper.starts_with("DYLD_")
+        {
+            return Err(format!(
+                "{key} · 실행 환경을 변경하는 키는 지원하지 않습니다."
+            ));
+        }
+        vars.insert(key.into(), value);
+    }
+    Ok(vars)
+}
+
+impl<E: Environment> Session<E> {
+    pub fn zsh_status(&self, home: &std::path::Path) -> Result<bool> {
+        zsh::status(&self.path, home)
+    }
+    pub fn configure_zsh(&self, home: &std::path::Path, enable: bool) -> Result<()> {
+        zsh::configure(&self.path, home, enable)
+    }
+    pub fn has_records(&self) -> bool {
+        !self.journal.is_empty()
+    }
+    pub fn open(path: PathBuf, env: E) -> Result<Self> {
+        fs::create_dir_all(&path).map_err(|_| "Mac 설정 폴더를 만들 수 없습니다.")?;
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.join("lock"))
+            .map_err(|_| "세션 잠금 실패")?;
+        lock.try_lock()
+            .map_err(|_| "다른 DevSwitch가 실행 중입니다. 한 앱만 실행하세요.")?;
+        let file = path.join("config.json");
+        let config = match fs::read_to_string(&file) {
+            Ok(raw) => Config::parse(&raw)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let empty = Config::parse(r#"{"version":1,"sets":[]}"#)?;
+                empty.store(&file)?;
+                empty
+            }
+            _ => return Err("Mac 설정 읽기 실패".into()),
+        };
+        for set in &config.sets {
+            entries(set)?;
+        }
+        let journal: Journal = match fs::read(path.join("recovery.json")) {
+            Ok(raw) => serde_json::from_slice(&raw)
+                .map_err(|_| "복원 기록 손상 · 자동 변경을 중단했습니다.")?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            _ => return Err("복원 기록을 읽지 못했습니다.".into()),
+        };
+        let mut owned = HashSet::new();
+        for (id, records) in &journal {
+            let vars = entries(
+                config
+                    .sets
+                    .iter()
+                    .find(|s| s.id == *id)
+                    .ok_or("복원할 세트가 없습니다.")?,
+            )?;
+            if records.is_empty()
+                || records
+                    .iter()
+                    .any(|(k, r)| vars.get(k) != Some(&r.written) || !owned.insert(k))
+            {
+                return Err("복원 기록과 설정이 다릅니다. 파일을 확인하세요.".into());
+            }
+        }
+        Ok(Self {
+            config,
+            path,
+            journal,
+            env,
+            errors: BTreeMap::new(),
+            _lock: lock,
+        })
+    }
+
+    fn persist(&self) -> Result<()> {
+        let write = || -> std::io::Result<()> {
+            let tmp = tempfile::NamedTempFile::new_in(&self.path)?;
+            serde_json::to_writer(tmp.as_file(), &self.journal)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(self.path.join("recovery.json"))?;
+            Ok(())
+        };
+        write().map_err(|_| "복원 기록 저장 실패 · 디스크 확인 후 다시 시도하세요.".into())
+    }
+
+    fn find(&self, id: &str) -> Result<&Set> {
+        self.config
+            .sets
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| "세트를 다시 선택하세요.".into())
+    }
+
+    pub fn edit(&mut self, id: String, draft: Option<Set>) -> Result<()> {
+        let mut next = self.config.clone();
+        if let Some(set) = &draft {
+            entries(set)?;
+        }
+        if id.is_empty() {
+            next.sets.push(draft.ok_or("세트가 없습니다.")?);
+        } else {
+            let old = self.find(&id)?;
+            if self.journal.contains_key(&id) && draft.as_ref().is_none_or(|s| s.data != old.data) {
+                return Err("먼저 세트를 끄고 복원 상태를 확인하세요.".into());
+            }
+            if let Some(new) = draft {
+                if new.id != id {
+                    return Err("ID 변경 불가".into());
+                }
+                *next.sets.iter_mut().find(|s| s.id == id).unwrap() = new;
+            } else {
+                next.sets.retain(|s| s.id != id);
+            }
+        }
+        self.check_config()?;
+        next.store(&self.path.join("config.json"))?;
+        self.config = next;
+        self.errors.remove(&id);
+        Ok(())
+    }
+
+    fn check_config(&self) -> Result<()> {
+        let raw =
+            fs::read_to_string(self.path.join("config.json")).map_err(|_| "Mac 설정 읽기 실패")?;
+        if Config::parse(&raw)? != self.config {
+            return Err("설정이 외부에서 변경됐습니다. 다시 시작하세요.".into());
+        }
+        Ok(())
+    }
+
+    pub fn rows(&self) -> Result<Vec<serde_json::Value>> {
+        let session = if self.journal.is_empty() {
+            None
+        } else {
+            self.env.session().ok()
+        };
+        let mut rows = Vec::new();
+        for set in &self.config.sets {
+            let active = self.journal.get(&set.id);
+            let mut issues = Vec::new();
+            if let Some(records) = active {
+                for (key, r) in records {
+                    let reason = if session.as_ref() != Some(&r.session) {
+                        "세션 불일치"
+                    } else if !r.confirmed {
+                        "쓰기 미확인"
+                    } else {
+                        match self.env.read(key) {
+                            Ok(Some(value)) if value == r.written => continue,
+                            Ok(_) => "외부 변경",
+                            Err(_) => "조회 실패",
+                        }
+                    };
+                    issues.push(format!("{key}: {reason}"));
+                }
+                if records.len() != entries(set)?.len() {
+                    issues.push("일부만 적용됨".into());
+                }
+            }
+            let message = if issues.is_empty() {
+                self.errors.get(&set.id).cloned()
+            } else {
+                Some(format!(
+                    "{} · 설정 관리에서 복원 상태를 확인하세요.",
+                    issues.join(", ")
+                ))
+            };
+            rows.push(serde_json::json!({
+                "id":set.id,"name":set.name,"kind":"environment","data":set.data,
+                "enabled":active.is_some(),"attention":!issues.is_empty(),"message":message
+            }));
+        }
+        Ok(rows)
+    }
+
+    pub fn switch(&mut self, id: &str, target: bool) -> Result<()> {
+        self.find(id)?;
+        self.check_config()?;
+        self.errors
+            .retain(|k, _| self.journal.contains_key(k) && k != id);
+        let result = if target {
+            self.enable(id)
+        } else {
+            self.restore(id)
+        };
+        if let Err(message) = &result {
+            self.errors.insert(id.into(), message.clone());
+        }
+        result
+    }
+
+    fn enable(&mut self, id: &str) -> Result<()> {
+        let session = self.env.session()?;
+        let vars = entries(self.find(id)?)?;
+        if let Some(records) = self.journal.get(id) {
+            let matches = records.len() == vars.len()
+                && records.iter().all(|(key, r)| {
+                    r.confirmed
+                        && r.session == session
+                        && self
+                            .env
+                            .read(key)
+                            .is_ok_and(|v| v.as_ref() == Some(&r.written))
+                });
+            return if matches {
+                Ok(())
+            } else {
+                Err("미해결 기록이 있습니다. 상태를 확인하세요.".into())
+            };
+        }
+        let mut plan = Vec::new();
+        for (key, value) in vars {
+            if let Some((owner, _)) = self
+                .journal
+                .iter()
+                .find(|(_, items)| items.contains_key(&key))
+            {
+                return Err(format!(
+                    "{key} · ‘{}’을 먼저 꺼주세요.",
+                    self.find(owner)?.name
+                ));
+            }
+            let before = self.env.read(&key)?;
+            if before.as_ref().is_some_and(|s| !s.is_empty()) {
+                return Err(format!("{key} · 기존 값 보호를 위해 덮어쓰지 않았습니다."));
+            }
+            plan.push((key, value, before));
+        }
+        for (key, value, before) in plan {
+            let mut command_succeeded = false;
+            let mut apply = || -> Result<()> {
+                self.journal.entry(id.into()).or_default().insert(
+                    key.clone(),
+                    Record {
+                        session: session.clone(),
+                        empty: before.is_some(),
+                        confirmed: false,
+                        written: value.clone(),
+                    },
+                );
+                self.persist()?;
+                if self.env.read(&key)? != before {
+                    return Err(format!("{key} 외부 변경"));
+                }
+                self.env.write(&key, Some(&value))?;
+                command_succeeded = true;
+                if self.env.read(&key)?.as_ref() != Some(&value) {
+                    return Err(format!("{key} 적용 미확인"));
+                }
+                self.journal
+                    .get_mut(id)
+                    .unwrap()
+                    .get_mut(&key)
+                    .unwrap()
+                    .confirmed = true;
+                self.persist()
+            };
+            if let Err(reason) = apply() {
+                // 명령 실패 시 쓰지 않은 키는 복원 대상에서 제외한다.
+                if let Ok(now) = self.env.read(&key) {
+                    if now == before {
+                        self.remove(id, &key);
+                    } else if command_succeeded && now.as_ref() == Some(&value) {
+                        // 첫 검증 조회만 실패했다면, 재조회로 소유가 확인된 키도 복원한다.
+                        self.journal
+                            .get_mut(id)
+                            .unwrap()
+                            .get_mut(&key)
+                            .unwrap()
+                            .confirmed = true;
+                    }
+                }
+                let outcome = if self.restore(id).is_ok() && self.persist().is_ok() {
+                    "이전 상태 확인 완료"
+                } else {
+                    "복원 확인 필요"
+                };
+                return Err(format!("{key} 적용 실패 · {reason} · {outcome}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, id: &str, key: &str) {
+        if let Some(items) = self.journal.get_mut(id) {
+            items.remove(key);
+            if items.is_empty() {
+                self.journal.remove(id);
+            }
+        }
+    }
+
+    fn restore(&mut self, id: &str) -> Result<()> {
+        let Some(items) = self.journal.get(id).cloned() else {
+            return Ok(());
+        };
+        let session = self.env.session()?;
+        let saved = items.clone();
+        let mut history_failed = false;
+        for (key, r) in items.into_iter().rev() {
+            if r.session != session || !r.confirmed {
+                continue;
+            }
+            let before = r.empty.then(String::new);
+            let Ok(now) = self.env.read(&key) else {
+                continue;
+            };
+            if now.as_ref() != Some(&r.written) {
+                continue;
+            }
+            if now != before && zsh::remember(&self.path, &key, &r).is_err() {
+                // 셸 연동 오류 때문에 로그인 세션 복원까지 중단하지 않는다.
+                history_failed = true;
+            }
+            // 연동 기록을 동기화하는 동안 다른 도구가 바꾼 값은 보호한다.
+            if now != before && !self.env.read(&key).is_ok_and(|v| v == now) {
+                continue;
+            }
+            if now == before
+                || (self.env.write(&key, before.as_deref()).is_ok()
+                    && self.env.read(&key).is_ok_and(|v| v == before))
+            {
+                self.remove(id, &key);
+            }
+        }
+        if let Err(e) = self.persist() {
+            self.journal.insert(id.into(), saved);
+            return Err(e);
+        }
+        if self.journal.contains_key(id) {
+            return Err("확인할 수 없는 항목은 변경하지 않았습니다.".into());
+        }
+        if history_failed {
+            return Err("Mac 세션 복원 완료 · 새 탭 기록 오류로 Terminal을 재시작하세요.".into());
+        }
+        Ok(())
+    }
+
+    pub fn forget(&mut self, id: &str) -> Result<()> {
+        let session = self.env.session()?;
+        let items = self.journal.get(id).ok_or("미해결 기록이 없습니다.")?;
+        for (key, r) in items {
+            if r.session == session
+                && r.confirmed
+                && self.env.read(key)?.as_ref() == Some(&r.written)
+            {
+                return Err("먼저 복원을 시도하세요.".into());
+            }
+        }
+        zsh::forget(&self.path, items.keys().cloned())?;
+        let saved = self.journal.remove(id).unwrap();
+        if let Err(e) = self.persist() {
+            self.journal.insert(id.into(), saved);
+            return Err(e);
+        }
+        self.errors.remove(id);
+        Ok(())
+    }
+
+    pub fn disable_all(&mut self) -> Result<()> {
+        let ids: Vec<_> = self.journal.keys().cloned().collect();
+        let mut failed = 0;
+        for id in ids {
+            if self.switch(&id, false).is_err() {
+                failed += 1;
+            }
+        }
+        if failed == 0 {
+            Ok(())
+        } else {
+            Err(format!("{failed}개 세트 확인 필요"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

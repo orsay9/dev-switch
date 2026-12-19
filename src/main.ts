@@ -1,0 +1,478 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import "./style.css";
+
+type Variable = { source: "plain"; key: string; value: string };
+type Data =
+  | { kind: "hosts"; content: string }
+  | { kind: "environment"; variables: Variable[] };
+type Row = {
+  id: string;
+  name: string;
+  kind: Data["kind"];
+  data: Data | null;
+  enabled: boolean;
+  attention: boolean;
+  message: string | null;
+};
+const manager = getCurrentWindow().label === "manager";
+const root = document.querySelector("main")!;
+root.className = manager ? "manager" : "panel";
+const heading =
+  '<header><b>DevSwitch</b><span id="count"></span></header><div class="demo">상태 확인 중…</div>';
+root.innerHTML = manager
+  ? "<aside>" +
+    heading +
+    '<nav></nav><button id="add">＋ 새 세트</button><button id="zsh" hidden></button><p id="zsh-error" class="warning" hidden></p><button id="mode" disabled></button></aside><section><article></article><output></output></section>'
+  : heading +
+    '<nav></nav><output></output><footer><button id="manage">설정 관리</button><button id="off">모두 끄기</button><button id="quit">종료</button></footer>';
+
+const nav = document.querySelector("nav")!;
+const output = document.querySelector("output")!;
+const article = document.querySelector("article");
+const kinds = { hosts: "Hosts", environment: "환경변수" };
+let rows: Row[] = [];
+let selected: string | undefined;
+let busy = false;
+let generation = 0;
+let editorKey = "";
+let dirty = false;
+let live = false;
+let linked = false;
+let linkError = "";
+
+function element<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  text = "",
+  className = "",
+) {
+  const el = document.createElement(tag);
+  el.className = className;
+  el.textContent = text;
+  return el;
+}
+function button(text: string, click: () => void, className = "") {
+  const el = element("button", text, className);
+  el.type = "button";
+  el.onclick = click;
+  return el;
+}
+function status(row: Row) {
+  return !row.data
+    ? "잠김"
+    : row.attention
+      ? "확인 필요"
+      : row.enabled
+        ? "켜짐"
+        : "꺼짐";
+}
+function render() {
+  const banner = document.querySelector(".demo")!;
+  banner.classList.toggle("live", live);
+  banner.textContent = live
+    ? linked
+      ? "Mac 세션 · 새 zsh 탭 연동 · 종료 후 유지"
+      : "Mac 세션 · 새 앱 대상 · 종료 후 유지"
+    : "데모 · Mac 설정은 바뀌지 않음";
+  if (manager) {
+    const mode = document.querySelector<HTMLButtonElement>("#mode")!;
+    mode.disabled = false;
+    mode.textContent = live ? "데모로 돌아가기" : "Mac 세션 사용…";
+    const link = document.querySelector<HTMLButtonElement>("#zsh")!;
+    link.hidden = !live;
+    link.disabled = !!linkError;
+    link.textContent = linked ? "새 zsh 탭 연동 해제…" : "새 zsh 탭 연동…";
+    const issue = document.querySelector<HTMLElement>("#zsh-error")!;
+    issue.hidden = !live || !linkError;
+    issue.textContent = linkError;
+  }
+  document.querySelector("#count")!.textContent =
+    rows.filter((r) => r.enabled && !r.attention).length + "개 켜짐";
+  nav.replaceChildren();
+  for (const kind of ["hosts", "environment"] as const) {
+    const group = rows.filter((r) => r.kind === kind);
+    if (!group.length) continue;
+    nav.append(element("h3", kinds[kind]));
+    for (const row of group) {
+      const block = element("div", "", "block");
+      const line = element("div", "", "line");
+      const name = element("span", row.name, "name");
+      name.title = row.name;
+      const info = element(
+        "small",
+        status(row),
+        row.attention ? "warning" : row.enabled ? "on" : "",
+      );
+      if (manager) {
+        const pick = button("", () => select(row.id), "pick");
+        pick.append(name, info);
+        pick.classList.toggle("selected", selected === row.id);
+        line.append(pick);
+      } else {
+        line.append(name, info);
+        const toggle = button("", () => switchSet(row), "toggle");
+        toggle.setAttribute("role", "switch");
+        toggle.setAttribute("aria-label", row.name);
+        toggle.setAttribute(
+          "aria-checked",
+          String(row.enabled && !row.attention),
+        );
+        toggle.disabled = !row.data || row.attention;
+        line.append(toggle);
+      }
+      block.append(line);
+      if (!manager && (!row.data || row.message)) {
+        block.append(
+          element(
+            "p",
+            row.message || "인증 정보 전달은 데모에서 지원하지 않습니다.",
+            row.message ? "warning" : "",
+          ),
+        );
+      }
+      nav.append(block);
+    }
+  }
+  if (!rows.length)
+    nav.append(
+      element(
+        "p",
+        manager
+          ? "아래에서 새 세트를 추가하세요."
+          : "설정 관리에서 세트를 추가하세요.",
+      ),
+    );
+  if (manager) renderEditor();
+}
+async function refresh() {
+  const seq = ++generation;
+  try {
+    const fresh = await invoke<{
+      live: boolean;
+      rows: Row[];
+      zsh?: boolean;
+      zshError?: string;
+    }>("snapshot");
+    if (seq !== generation) return;
+    if (live !== fresh.live) {
+      selected = undefined;
+      editorKey = "";
+      dirty = false;
+      live = fresh.live;
+      output.textContent = "";
+    }
+    rows = fresh.rows;
+    linked = !!fresh.zsh;
+    linkError = fresh.zshError ?? "";
+    if (
+      selected === undefined ||
+      (selected && !rows.some((r) => r.id === selected))
+    )
+      selected = rows[0]?.id;
+    render();
+  } catch (e) {
+    output.textContent = String(e);
+  }
+}
+async function change(request: object, success = "", after?: () => void) {
+  if (busy) return;
+  busy = true;
+  root.inert = true;
+  output.textContent = "처리 중…";
+  try {
+    await invoke("change", { request, live });
+    after?.();
+    output.textContent = success;
+  } catch (e) {
+    output.textContent = String(e);
+  } finally {
+    await refresh();
+    busy = false;
+    root.inert = false;
+  }
+}
+function switchSet(row: Row, trial = "normal") {
+  return change({ action: "switch", id: row.id, target: !row.enabled, trial });
+}
+function confirmAction(message: string, accept: string, run: () => void) {
+  const dialog = element("dialog");
+  const actions = element("div", "", "actions");
+  actions.append(
+    button("취소", () => dialog.close()),
+    button(
+      accept,
+      () => {
+        dialog.close();
+        run();
+      },
+      "danger",
+    ),
+  );
+  dialog.append(element("p", message), actions);
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+}
+function select(id: string) {
+  if (dirty) {
+    confirmAction("저장하지 않은 편집 내용을 버릴까요?", "버리기", () => {
+      dirty = false;
+      select(id);
+    });
+    return;
+  }
+  selected = id;
+  dirty = false;
+  editorKey = "";
+  output.textContent = "";
+  render();
+}
+function input(placeholder: string, value: string) {
+  const field = element("input");
+  field.placeholder = placeholder;
+  field.setAttribute("aria-label", placeholder);
+  field.value = value;
+  field.spellcheck = false;
+  return field;
+}
+function renderEditor() {
+  if (!article) return;
+  const row = rows.find((r) => r.id === selected);
+  const key = JSON.stringify([selected, row?.data, row?.name]);
+  // 다른 창에서 전환해도 저장 전 입력은 유지한다.
+  if (editorKey !== key) {
+    editorKey = key;
+    article.replaceChildren();
+    dirty = false;
+    if (selected === undefined) {
+      article.append(
+        element("h2", live ? "Mac 세션 환경변수" : "세트를 선택하세요."),
+      );
+      if (live)
+        article.append(
+          element(
+            "p",
+            "새 세트에 일반 변수만 등록하세요. 새로 실행한 앱에 전달될 수 있으며 기존 터미널과 IDE는 이전 값을 사용할 수 있습니다. 기존의 비어 있지 않은 값은 덮어쓰지 않습니다. 종료해도 유지되며 ‘모두 끄기’로 복원합니다.",
+          ),
+        );
+      return;
+    }
+    if (row && !row.data) {
+      article.append(
+        element("h2", row.name),
+        element("p", "잠김 · 인증 정보는 조회하거나 적용하지 않습니다."),
+      );
+      return;
+    }
+    const name = input("세트 이름", row?.name ?? "");
+    const kind = element("select");
+    kind.setAttribute("aria-label", "세트 종류");
+    for (const [value, label] of Object.entries(kinds))
+      kind.add(new Option(label, value));
+    kind.value = row?.kind ?? (live ? "environment" : "hosts");
+    kind.disabled = live || !!row;
+    const title = element("div", "", "title");
+    title.append(name, kind);
+    const fields = element("fieldset");
+    const hosts = element("textarea");
+    hosts.placeholder = "127.0.0.1 api.devswitch.test";
+    hosts.setAttribute("aria-label", "Hosts 원문");
+    hosts.spellcheck = false;
+    hosts.value = row?.data?.kind === "hosts" ? row.data.content : "";
+    const vars = element("div", "", "vars");
+    function addVar(v?: Variable) {
+      const pair = element("div", "", "pair");
+      const remove = button("−", () => {
+        pair.remove();
+        dirty = true;
+      });
+      remove.ariaLabel = "변수 삭제";
+      pair.append(
+        input("변수 이름", v?.key ?? ""),
+        input("일반 값", v?.value ?? ""),
+        remove,
+      );
+      vars.append(pair);
+    }
+    if (row?.data?.kind === "environment") row.data.variables.forEach(addVar);
+    else addVar();
+    function showFields() {
+      if (kind.value === "hosts")
+        fields.replaceChildren(element("h3", "IP 주소와 호스트 이름"), hosts);
+      else
+        fields.replaceChildren(
+          element(
+            "h3",
+            live
+              ? "Mac 세션 · 평문 저장 및 명령 인자 노출 · 비밀값 금지"
+              : "일반 환경변수 · 평문 저장, 토큰 입력 금지",
+          ),
+          vars,
+          button("＋ 변수 추가", () => {
+            addVar();
+            dirty = true;
+          }),
+        );
+    }
+    kind.onchange = showFields;
+    showFields();
+    article.oninput = () => {
+      dirty = true;
+    };
+    const actions = element("div", "", "actions");
+    if (row)
+      actions.append(
+        button(
+          "삭제",
+          () => {
+            confirmAction("이 세트를 삭제할까요?", "삭제", () =>
+              change(
+                { action: "edit", id: row.id, draft: null },
+                "삭제했습니다.",
+                () => {
+                  selected = undefined;
+                },
+              ),
+            );
+          },
+          "danger",
+        ),
+      );
+    actions.append(
+      button(
+        "저장",
+        () => {
+          const id = row?.id ?? crypto.randomUUID();
+          const variables = Array.from(
+            vars.querySelectorAll(".pair"),
+            (pair) => {
+              const [key, value] = pair.querySelectorAll("input");
+              return { source: "plain", key: key!.value, value: value!.value };
+            },
+          );
+          const original = row?.data;
+          const data =
+            kind.value === "hosts"
+              ? {
+                  content:
+                    original?.kind === "hosts" &&
+                    original.content.replace(/\r\n?/g, "\n") === hosts.value
+                      ? original.content
+                      : hosts.value,
+                }
+              : { variables };
+          void change(
+            {
+              action: "edit",
+              id: row?.id ?? "",
+              draft: { id, name: name.value.trim(), kind: kind.value, ...data },
+            },
+            "저장했습니다.",
+            () => {
+              selected = id;
+              editorKey = "";
+              dirty = false;
+            },
+          );
+        },
+        "primary",
+      ),
+    );
+    article.append(title, fields, actions, element("div", "", "testing"));
+  }
+  if (!row?.data) return;
+  article.querySelector("fieldset")!.disabled = row.enabled;
+  article.querySelector<HTMLButtonElement>(".danger")!.disabled = row.enabled;
+  const testing = article.querySelector(".testing")!;
+  testing.replaceChildren(
+    element(
+      "p",
+      row.message ||
+        (row.enabled
+          ? "내용 변경이나 삭제 전에 먼저 꺼주세요."
+          : "저장된 내용으로만 전환합니다."),
+      row.message ? "warning" : "",
+    ),
+  );
+  if (!row.attention)
+    testing.append(button(row.enabled ? "끄기" : "켜기", () => switchSet(row)));
+  if (live && row.attention) {
+    testing.append(
+      button("복원 재시도", () => switchSet(row)),
+      button("기록 해제…", () =>
+        confirmAction(
+          "현재 Mac 값은 그대로 두고 이 세트의 남은 복원 기록을 삭제합니다. 이후 자동 복원할 수 없습니다.",
+          "기록 해제",
+          () => change({ action: "forget", id: row.id }),
+        ),
+      ),
+    );
+  }
+  if (live)
+    testing.append(
+      element(
+        "p",
+        "이미 실행 중인 앱·셸에는 소급되지 않습니다. IntelliJ 실행 경로는 별도 확인이 필요합니다.",
+      ),
+    );
+  if (!live && !row.enabled) {
+    testing.append(
+      button("실패 모의", () => switchSet(row, "failure")),
+      button("외부 변경 모의", () => switchSet(row, "external")),
+    );
+  }
+}
+if (manager) {
+  document.querySelector("#zsh")!.addEventListener("click", () => {
+    const target = !linked;
+    confirmAction(
+      target
+        ? "기본 ~/.zshrc 앞에 DevSwitch 시작 구간을 추가하고 앱 데이터에 실행 파일 사본을 둡니다. 새 대화형 zsh에서만 적용되며 기존 탭은 바뀌지 않습니다. 뒤에서 정의한 셸 설정이 우선합니다."
+        : "DevSwitch가 추가한 시작 구간과 연동 파일을 제거합니다. 현재 탭과 Mac 세션에 등록한 값은 그대로 유지됩니다.",
+      target ? "연동 켜기" : "연동 해제",
+      () =>
+        change(
+          { action: "zsh", target },
+          target
+            ? "연동했습니다. 새 zsh 탭에서 확인하세요."
+            : "새 탭 연동을 해제했습니다.",
+        ),
+    );
+  });
+  document.querySelector("#mode")!.addEventListener("click", () => {
+    if (dirty) {
+      output.textContent =
+        "편집을 저장하거나 다른 세트를 선택해 변경을 취소하세요.";
+      return;
+    }
+    confirmAction(
+      live
+        ? "데모로 돌아갑니다. Mac 세트 정의와 새 탭 연동 설정은 별도로 유지됩니다."
+        : "데모 상태는 초기화됩니다. Mac 세션에서 켠 일반 변수는 새 앱에 전달될 수 있고 종료 후에도 유지됩니다. 값은 평문으로 저장되고 명령 인자에 노출됩니다. 토큰 등 비밀값은 입력하지 마세요.",
+      live ? "데모로 전환" : "Mac 세션 사용",
+      () => change({ action: "mode", target: !live }),
+    );
+  });
+  document.querySelector("#add")!.addEventListener("click", () => select(""));
+} else {
+  document.querySelector("#manage")!.addEventListener("click", () =>
+    invoke("manage").catch((e) => {
+      output.textContent = String(e);
+    }),
+  );
+  document
+    .querySelector("#off")!
+    .addEventListener("click", () =>
+      change({ action: "disable" }, "모두 껐습니다."),
+    );
+  document
+    .querySelector("#quit")!
+    .addEventListener("click", () => invoke("quit"));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") void invoke("hide_panel");
+  });
+}
+await listen("changed", refresh);
+window.addEventListener("focus", refresh);
+await refresh();
