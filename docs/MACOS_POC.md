@@ -104,13 +104,23 @@ target/keychain-queries
 3. 저장·조회·오류·삭제 과정에서 구성 파일, 화면 조회 응답, 진단 로그, 백업, 프로세스 인자에 가상 문자열이 남지 않는지 확인한다. 확인한 경로만 기록한다.
 4. 테스트 항목을 지우고 재조회 시 없음을 확인한다. 다른 앱의 기존 항목을 사용하지 않는다.
 
-**전달 검증 계획 · 미실행:** 전역 토큰 전달은 제외한다. 가짜 Vault와 폐기 가능한 값으로 IntelliJ 직접 실행·Gradle 위임·`./gradlew bootRun`을 비교한다. 세트 활성화마다 인증하고, 취소·OFF·재시작 시 신규 요청을 거부하는지 검사한다. 같은 사용자로 실행한 다른 JVM·터미널·다른 프로젝트의 요청도 거부해야 한다. localhost나 java 실행 경로만으로 허용하지 않는다. 셸·IDE·Gradle 데몬·자식 프로세스·로그에 토큰이 노출되는지와 이미 발급된 자격 증명의 잔존을 별도로 확인한다. 전달 경로가 검증되기 전에는 참조 세트를 활성화하지 않는다.
-
 ### M4.1 · Spring 참조 검증
 
 [독립 예제](../examples/spring-secrets/README.md)에서 JDK 21, Spring Boot 3.5.9로 Gradle Wrapper의 bootRun과 directRun(JavaExec)을 실행했다. 직접 조회 범위 한정, 별도 처리기 순서, 비로컬 프로필 비활성, 공급 거부·충돌·덮어쓰기 거부와 직접 연동 예외 후 정리를 모의 값으로 확인했다. JAR에는 범용 클래스만 포함된다. 실제 IntelliJ, 사내 처리기 순서, 대상 JVM 인증, Keychain 전달과 Vault 통신은 검증하지 않았다.
 
 **호환성 추가 검증:** Java 8 바이트코드(major 52)로 만든 같은 JAR을 Java 8/Boot 2.0.9.RELEASE·2.7.18, 17/3.0.13, 21/3.5.9, 25/4.0.11에서 실행했다. 각 Boot 기동 처리기로 기존 YAML 조회, 모의 공급자 단독, 기존 값과 공급자가 함께 있는 경우를 검증했다. 잘못된 모드·접근 거부·빈 값·비로컬 프로필에서의 차단도 확인했다. Boot 4의 처리기 등록은 별도 패키지를 사용한다. 실제 Keychain 전달 검증은 아니다.
+
+### M4.2 · JVM의 Keychain 직접 조회
+
+**사용자 실기 확인:** 테스트 항목 등록 후 DevSwitch를 종료하고 터미널에서 `./gradlew bootRun -PkeychainAccount=…`으로 실제 Keychain 조회에 성공했다. 로컬 `keychain.account`에 계정 식별자를 저장한 뒤 `./gradlew bootRun`으로도 성공했다. 샘플은 Vault에 접속하지 않는다. 현재 기기에 IntelliJ가 없어 IDE 검증은 보류했다.
+
+기존 소켓 전달 실험은 채택하지 않았다. DevSwitch의 네이티브 모의 검사는 값 조회 요청 자체를 금지한다. WebView에서 등록·조회 주소 표시·교체·스위치 부재·등록 해제를 메모리로 확인했다.
+
+[Spring 예제](../examples/spring-secrets/README.md)에서 `./gradlew macKeychain verifyMacReader verifyKeychainIdentity` 실행:
+
+- JNI 빌드 및 모의 보안 API로 UTF-8 조회·중복·누락·계정 불일치·거부 검사 통과. 실제 키체인 항목을 읽거나 변경하지 않았다.
+- 같은 JDK 21, 다른 메인 클래스·작업 폴더의 별도 프로세스에서 A의 서명 요구사항을 B가 충족했다. [검사 코드](../examples/spring-secrets/src/identity/identity.m)는 SecCodeCopyDesignatedRequirement와 SecCodeCheckValidity를 사용한다. [Apple TN2206](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)의 Keychain 접근 제어 설명에 비춰 프로젝트별 격리를 기대하면 안 된다. 다른 JDK가 항상 별도 신원이라는 뜻도 아니다.
+- **실기 미확인:** 프로젝트 간 허용 범위, 거부·재인증·권한 철회, IntelliJ 및 Vault. 폐기 가능한 신규 가짜 항목에만 한정해 DevSwitch 종료 후 같은 JDK의 프로젝트 A와 B에서 같은 주소를 읽는다. 최초 거부 시 실패 확인 → A에서 한 번 허용 후 B에서 재질문 확인 → A에서 항상 허용 후 새 B에서 질문 생략 여부 기록 → [해제 절차](../README.md#spring에서-직접-읽기) 후 새 B에서 재질문 확인 → DevSwitch에서 테스트 항목 등록 해제. 기존 계정의 접근 목록은 변경하지 않는다.
 
 ## P5 · 선택형 TCP 전달
 

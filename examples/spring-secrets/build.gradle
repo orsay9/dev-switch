@@ -19,7 +19,7 @@ tasks.register('bootRun', org.springframework.boot.gradle.tasks.run.BootRun) {
     classpath = sourceSets.probe.runtimeClasspath
     mainClass = 'example.Probe'
 }
-tasks.named('check') { dependsOn 'bootRun' }
+tasks.named('check') { dependsOn 'directRun' }
 
 // Direct application JVM, without BootRun or its launch configuration.
 tasks.register('directRun', JavaExec) {
@@ -62,10 +62,67 @@ matrix.each { id, spec ->
 tasks.register('reviewZip', Zip) {
     group = 'distribution'
     archiveFileName = 'spring-secret-example.zip'
+    includeEmptyDirs = false
     filesMatching('gradlew') { permissions { unix('rwxr-xr-x') } }
     from(projectDir) {
         include 'README.md', 'settings.gradle', 'build.gradle', 'src/**',
                 'gradle/wrapper/**', 'gradlew', 'gradlew.bat'
     }
     from(tasks.named('jar')) { into 'libs' }
+}
+
+// Optional macOS only. No global Gradle hook or secrets in the daemon.
+def nativeTask = { name, source, lib, dir = "native" ->
+    tasks.register(name, Exec) {
+        def includeDir = new File(System.getProperty('java.home'), 'include')
+        def target = layout.buildDirectory.file("${dir}/lib${lib}.dylib").get().asFile
+        inputs.file source
+        outputs.file target
+        doFirst { target.parentFile.mkdirs() }
+        commandLine '/usr/bin/clang', '-dynamiclib', '-fobjc-arc', '-Wall', '-Werror',
+            "-I${includeDir}", "-I${includeDir}/darwin", '-framework', 'Foundation',
+            '-framework', 'Security', source, '-o', target
+    }
+}
+def nativeDir = layout.buildDirectory.dir('native').get().asFile
+def mac = nativeTask('macKeychain', 'src/mac/keychain.m', 'localkeychain')
+def account = providers.gradleProperty('keychainAccount')
+    .orElse(providers.fileContents(layout.projectDirectory.file('keychain.account')).asText)
+if (account.isPresent()) {
+    tasks.named('bootRun', JavaExec) {
+        dependsOn mac
+        classpath = sourceSets.boot35.runtimeClasspath
+        mainClass = 'example.CompatibilityProbe'
+        systemProperty 'java.library.path', nativeDir
+        systemProperty 'probe.account', account.get().trim()
+    }
+}
+
+sourceSets.create('identity')
+dependencies { identityImplementation sourceSets.main.output }
+def mock = nativeTask('mockLibrary', 'src/identity/mock.m', 'localkeychain', 'mock')
+mock.configure { inputs.file 'src/mac/keychain.m' }
+tasks.register('verifyMacReader', JavaExec) {
+    group = 'verification'
+    dependsOn mock
+    classpath = sourceSets.identity.runtimeClasspath
+    mainClass = 'example.ReaderCheck'
+    systemProperty 'java.library.path', layout.buildDirectory.dir('mock').get().asFile
+}
+def identityLib = nativeTask('identityLibrary', 'src/identity/identity.m', 'identity')
+def first = tasks.register('firstJvm', JavaExec) {
+    dependsOn identityLib
+    classpath = sourceSets.identity.runtimeClasspath
+    mainClass = 'example.Identity'
+    systemProperty 'java.library.path', nativeDir
+    args new File(nativeDir, 'jvm.requirement')
+}
+tasks.register('verifyKeychainIdentity', JavaExec) {
+    group = 'verification'
+    dependsOn first
+    classpath = sourceSets.identity.runtimeClasspath
+    mainClass = 'example.OtherApp'
+    workingDir nativeDir
+    systemProperty 'java.library.path', nativeDir
+    args new File(nativeDir, 'jvm.requirement')
 }

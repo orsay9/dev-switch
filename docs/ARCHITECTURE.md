@@ -37,7 +37,7 @@ M1은 React, Positioner, 직접적인 Tokio 의존성 없이 시작한다. 설�
 | 호출 | 동작 |
 | --- | --- |
 | `list_sets()` | 이름, 종류, 상태, 오류 요약과 표시용 개수를 반환한다. |
-| `get_set(id)` | 편집용 원문 또는 변수 목록을 반환한다. 비밀값은 등록 여부만 전달한다. |
+| `get_set(id)` | 편집용 원문 또는 변수 목록을 반환한다. 비밀값 대신 등록 상태와 등록 항목의 조회 주소를 전달한다. |
 | `save_set(draft)` · `delete_set(id)` | 형식과 소유권을 검증하고 로컬에 저장한다. |
 | `set_enabled(id, target)` | 목표 상태를 명시해 같은 요청을 두 번 받아도 다시 뒤집히지 않도록 한다. |
 | `disable_all()` | 세트별 해제 결과를 반환한다. 실패한 세트를 숨기지 않는다. |
@@ -115,17 +115,25 @@ Rust는 현재 로그인 세션, 확인된 적용 기록, launchctl 관찰값을
 
 M4에서 [Rust 세션](../src-tauri/src/session/secrets.rs)은 저장된 비밀키를 확인하고 등록 전 UUID v4를 먼저 저장한다. 중단 시에도 같은 항목을 찾기 위해서다. 주소는 UUID·길이를 포함한 세트 ID·키 이름으로 계산한 SHA-256이다. 세트 이름을 바꿔도 유지된다. 추가 실패 시 부재가 확인되면 미등록으로 되돌리고, 결과가 불확실하면 참조를 유지한다. 삭제 후 설정 저장이 실패하면 ‘항목 없음’에서 다시 등록 해제를 시도한다.
 
-[macOS 어댑터](../src-tauri/src/keychain.m)는 AppKit 보안 입력란에서 Security 프레임워크로 직접 전달한다. 비밀값을 WebView·Rust·셸에 보내지 않으며 저장값을 읽는 명령이 없다. 메타데이터 조회는 일반 암호 클래스, 고정 서비스 `app.devswitch.demo.secret.v1`, 계산한 계정으로 제한한다. 교체·삭제는 키 표식과 일치하는 단일 항목 참조까지 지정한다. 네이티브 창에서 사용자가 확인하는 동안 다른 변경은 같은 상태 잠금으로 직렬화한다. `uuid`는 참조 생성에, 빌드 의존성 `cc`는 Objective-C 어댑터 컴파일에 쓴다.
+[macOS 어댑터](../src-tauri/src/keychain.m)는 AppKit 보안 입력란에서 Security 프레임워크로 직접 전달한다. 등록 시 비밀값을 WebView·Rust·셸에 보내지 않는다. WebView에 저장값 조회 명령은 없다. 메타데이터 조회는 일반 암호 클래스, 고정 서비스 `app.devswitch.demo.secret.v1`, 계산한 계정으로 제한한다. 교체·삭제는 키 표식과 일치하는 단일 항목 참조까지 지정한다. 네이티브 창에서 사용자가 확인하는 동안 다른 변경은 같은 상태 잠금으로 직렬화한다. `uuid`는 참조 생성에, 빌드 의존성 `cc`는 Objective-C 어댑터 컴파일에 쓴다.
 
 이는 앱 코드의 제한이다. 표식과 주소는 비밀이나 서명 증명이 아니고, 설정과 Keychain 메타데이터를 모두 위조하는 공격이나 변경된 실행 파일을 차단하지 못한다. 파일 기반 Keychain의 항목별 접근 제어와 서명·프로비저닝이 필요한 데이터 보호 Keychain의 접근 그룹은 다르다. 현재 전용 접근 그룹을 구성하지 않았다. [Apple TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
 
-전달 정책은 세트 활성화마다 사용자 인증, 지정한 프로그램만 사용, 전역 환경변수·명령 인자 전달 금지다. 로컬 Spring 앱은 IntelliJ와 Gradle 양쪽에서 동일한 인증 경로를 사용해야 한다. OFF로 이미 전달된 값이나 발급된 자격 증명까지 회수할 수 있다고 가정하지 않는다.
+비밀키가 하나라도 있으면 전환하지 않는다. 기존 저장 형식은 유지하되 새 세트 작성 화면은 Keychain과 일반 변수를 구분한다. 등록 확인이 끝난 항목만 계산한 계정을 표시한다. UUID나 비밀값은 보내지 않는다.
 
 사용자 설명 기준으로 로컬에서는 사내 `EnvironmentPostProcessor`가 `HttpURLConnection`으로 개발 Vault를 호출하고 결과를 Spring Environment에 넣는다. Spring Cloud Vault 인증 위임 설정이 적용된다고 가정하지 않는다. 기존 `application-local.yml`의 `vault-config.token: ${VAULT_ACCESS_TOKEN}` 참조와 실행 명령을 우선 유지한다. 실제 토큰은 Git에 넣지 않는다. 운영 Kubernetes 인증은 범위 밖이다.
 
 사용자 확인: 사내 처리기는 `environment.getProperty("vault-config.token")`으로 읽는다. Vault URL 변경에는 사내 라이브러리 수정이 필요하므로 프록시는 우선 제외한다. 개인 로컬 설정으로 앱 JVM에만 연동 모듈을 추가하고, 사내 처리기보다 먼저 Spring `PropertySource`에서 `VAULT_ACCESS_TOKEN`을 제공하는 방식을 검증한다. OS 환경변수나 JVM 시스템 속성에 토큰을 쓰지 않는다.
 
-사내 처리기를 수정할 수 있으면 [SecretResolver](../examples/spring-secrets/src/main/java/local/secrets/SecretResolver.java)로 조회 호출만 감싸는 방식을 우선한다. 기본값은 기존 Spring 조회다. 로컬에서 Keychain을 명시적으로 선택하면 공급자만 호출하고 Spring에 값을 등록하지 않는다. 실패 시 기존 토큰을 대신 사용하지 않는다. 기존 처리기를 수정할 수 없는 경우에만 임시 PropertySource를 별도로 검토한다. 로컬 프로필이나 모듈 로드 자체는 호출자 인증이 아니다. 허용된 앱 인스턴스를 구별할 수 있어야 하며, 토큰을 받는 JVM 내부 코드는 신뢰 범위에 포함된다.
+사내 처리기를 수정할 수 있으면 [SecretResolver](../examples/spring-secrets/src/main/java/local/secrets/SecretResolver.java)로 조회 호출만 감싸는 방식을 우선한다. 기본값은 기존 Spring 조회다. 로컬에서 Keychain을 명시적으로 선택하면 공급자만 호출하고 Spring에 값을 등록하지 않는다. 실패 시 기존 토큰을 대신 사용하지 않는다. 기존 처리기를 수정할 수 없는 경우에만 임시 PropertySource를 별도로 검토한다. 로컬 프로필이나 모듈 로드 자체는 호출자 인증이 아니다. 토큰을 받는 JVM 내부 코드는 신뢰 범위에 포함된다.
+
+### M4.2 · macOS 직접 조회
+
+[공급자](../examples/spring-secrets/src/main/java/local/secrets/MacKeychainSupplier.java)는 [JNI](../examples/spring-secrets/src/mac/keychain.m)로 앱 JVM 안에서 Security.framework를 호출한다. 서비스와 계정이 정확히 일치하는 단일 일반 암호 참조만 읽는다. 별도 조회 프로세스·DevSwitch 소켓·세트 인증·신뢰 목록은 없다. 이미 읽은 값과 발급된 자격 증명은 회수하지 못한다. 공유 JVM의 코드 서명 조건만으로는 Spring 프로젝트를 식별할 수 없다. [검증](MACOS_POC.md#p4--keychain)
+
+### C · 신뢰 등록 단위 (백로그만 유지)
+
+허용 범위는 실행 애플리케이션과 개별 비밀키의 조합이다. 한 저장소에서 독립 실행되는 두 Spring 서비스는 별도 승인 대상이다. 실행 도구는 신뢰 대상이 아니다. 앱 이름·프로젝트 경로는 표시용이며, 설정 파일의 허용 목록만으로 권한을 부여하지 않는다. 저장한 신뢰 관계, 현재 세트의 사용자 인증, 요청한 프로세스의 신원 확인을 구분한다. 재실행한 앱의 신원 검증 방식과 신뢰 기록의 저장·보호 방식은 아직 미정이다.
 
 ### TCP 전달
 

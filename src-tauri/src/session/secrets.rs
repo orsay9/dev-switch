@@ -168,16 +168,21 @@ impl<E: Environment> Session<E> {
             match v {
                 Variable::Plain { .. } => visible.push(serde_json::json!(v)),
                 Variable::Keychain { key, secret_ref } => {
+                    let mut lookup = None;
                     let state = if secret_ref == EMPTY {
                         "empty"
                     } else {
-                        match self.vault.status(&account(&set.id, key, secret_ref)?, key) {
-                            Ok(true) => "registered",
+                        let address = account(&set.id, key, secret_ref)?;
+                        match self.vault.status(&address, key) {
+                            Ok(true) => {
+                                lookup = Some(address);
+                                "registered"
+                            }
                             Ok(false) => "missing",
                             Err(_) => "unknown",
                         }
                     };
-                    visible.push(serde_json::json!({"source":"keychain","key":key,"state":state}));
+                    visible.push(serde_json::json!({"source":"keychain","key":key,"state":state,"account":lookup}));
                 }
             }
         }

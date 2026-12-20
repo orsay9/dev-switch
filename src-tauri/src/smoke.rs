@@ -108,28 +108,35 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 assert_eq!(std::fs::read(&file).unwrap(), b"127.0.0.1 localhost");
                 println!("PASS: Hosts editor, apply and restore (temporary file)");
                 click(&editor, "#add");
-                click(&editor, ".add-secret");
+                eval(&editor, "const kind = document.querySelector('.title select'); kind.value='keychain'; kind.dispatchEvent(new Event('change')); true");
                 eval(&editor,"document.querySelector('.title input').value='Vault';document.querySelector('.secret input').value='API_TOKEN';true");
                 click(&editor, ".primary");
                 wait(&editor, "!!document.querySelector('.register')");
                 click(&editor, ".register");
-                wait(&editor, "!!document.querySelector('.replace') && !document.querySelector('.testing button')");
+                wait(&editor, "!!document.querySelector('.replace') && !document.querySelector('.testing button') && document.querySelector('details input:last-of-type').value.length===64");
+                click(&editor, ".secret > details > summary");
+                click(&editor, ".access-guide summary");
+                wait(&editor, "document.querySelector('.access-guide').innerText.includes('DevSwitch · API_TOKEN')");
+                click(&editor, ".open-keychain");
+                wait(
+                    &editor,
+                    "document.querySelector('output').innerText.includes('DevSwitch를 검색하세요')",
+                );
                 click(&editor, ".replace");
                 wait(
                     &editor,
                     "document.querySelector('output').innerText.includes('저장했습니다')",
                 );
-                wait(&panel, "document.querySelectorAll('.toggle').length===3 && document.querySelectorAll('.toggle')[2].disabled");
+                wait(&panel, "document.querySelectorAll('.toggle').length===2 && !document.body.innerText.includes('Vault')");
                 click(&editor, ".unregister");
                 wait(
                     &editor,
-                    "document.querySelector('.secret').innerText.includes('미등록')",
+                    "document.querySelector('.secret').innerText.includes('미등록') && !document.querySelector('.open-keychain')",
                 );
-                println!("PASS: Keychain add, replace, lock and unregister (memory)");
+                println!("PASS: Keychain add, replace, no switch and unregister (memory)");
                 return;
             }
-            wait(&panel, "document.querySelectorAll('.toggle').length===4");
-            wait(&panel, "document.querySelectorAll('.toggle')[3].disabled");
+            wait(&panel, "document.querySelectorAll('.toggle').length===3");
             click(&panel, ".toggle");
             wait(
                 &panel,
@@ -170,7 +177,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.querySelector('.selected').innerText.includes('확인 필요')",
             );
             tray_click(&panel, true);
-            wait(&panel,"document.querySelectorAll('.toggle').length===5 && document.body.innerText.includes('Smoke')");
+            wait(&panel,"document.querySelectorAll('.toggle').length===4 && document.body.innerText.includes('Smoke')");
             click(&panel, "#off");
             wait(
                 &panel,

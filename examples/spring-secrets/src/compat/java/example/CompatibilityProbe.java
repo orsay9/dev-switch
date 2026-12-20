@@ -13,7 +13,7 @@ import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
 
-/** Exercises the real Boot startup hook with synthetic data, never a Vault or Keychain client. */
+/** Exercises the real Boot startup hook with synthetic data, no Vault calls; real supplier only with explicit opt-in. */
 public final class CompatibilityProbe {
     private static final String PROPERTY = "vault-config.token";
     private static final String SOURCE = "vault-config.token-source";
@@ -21,6 +21,7 @@ public final class CompatibilityProbe {
     private static final String LEGACY = UUID.randomUUID().toString();
     private static final String SECRET = UUID.randomUUID().toString();
     private static int lookups;
+    private static Supplier<String> keychainProvider;
 
     private static StandardEnvironment isolated() {
         StandardEnvironment env = new StandardEnvironment();
@@ -44,6 +45,14 @@ public final class CompatibilityProbe {
     // This is the part an existing library can call inside postProcessEnvironment.
     static void lookup(ConfigurableEnvironment env) {
         String source = env.getProperty(SOURCE, "environment");
+        if (keychainProvider != null) {
+            String token = SecretResolver.resolve(env, PROPERTY, source, keychainProvider);
+            check(!token.isEmpty());
+            check(!env.containsProperty(KEY));
+            check(!token.equals(System.getenv(KEY)) && !token.equals(System.getProperty(KEY)));
+            lookups++;
+            return;
+        }
         String token = SecretResolver.resolve(env, PROPERTY, source, () -> {
             if (!"keychain".equals(source)) throw new AssertionError("Unexpected provider call");
             return SECRET;
@@ -81,6 +90,14 @@ public final class CompatibilityProbe {
     }
 
     public static void main(String[] args) {
+        String account = System.getProperty("probe.account");
+        if (account != null) {
+            check(account.matches("[0-9a-f]{64}"));
+            keychainProvider = new local.secrets.MacKeychainSupplier("app.devswitch.demo.secret.v1", account);
+            run(true, false);
+            System.out.println("PASS: direct Keychain lookup (no Vault request)");
+            return;
+        }
         run(false, true); // original YAML placeholder, no mode configured
         run(true, false); // no OS token required
         run(true, true);  // stale environment value must not win

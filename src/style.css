@@ -306,6 +306,7 @@ fieldset p {
   line-height: 1.6;
 }
 .secret {
+  flex-wrap: wrap;
   padding: 8px;
   background: #eff6f2;
   border-radius: 8px;
@@ -313,3 +314,12 @@ fieldset p {
 .secret button {
   white-space: nowrap;
 }
+.secret details {
+  width: 100%;
+  font-size: 12px;
+}
+.secret summary { cursor: pointer; }
+.secret details input { display: block; width: 100%; }
+.secret .open-keychain { margin: 10px 0; }
+.access-guide ol { padding-left: 20px; line-height: 1.6; }
+.access-guide li + li { margin-top: 5px; }

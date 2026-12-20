@@ -187,6 +187,41 @@ fn secret(
 }
 
 #[tauri::command]
+async fn open_keychain_access(
+    window: tauri::WebviewWindow,
+    state: State<'_, Shared>,
+) -> Result<()> {
+    {
+        let guard = state.try_lock().map_err(|_| "다른 작업이 진행 중입니다.")?;
+        let ws = guard.as_ref().map_err(|e| e.clone())?;
+        if window.label() != "manager" || !matches!(ws.mode, Mode::Live(_)) {
+            return Err("Mac 세션의 설정 관리에서만 가능합니다.".into());
+        }
+    }
+    // Only launch the system app. Never pass an item, search term or user-supplied path.
+    #[cfg(not(feature = "smoke"))]
+    {
+        let paths = [
+            "/System/Library/CoreServices/Applications/Keychain Access.app",
+            "/System/Applications/Utilities/Keychain Access.app",
+        ];
+        let opened = paths
+            .iter()
+            .find(|path| std::path::Path::new(path).is_dir())
+            .is_some_and(|path| {
+                std::process::Command::new("/usr/bin/open")
+                    .arg(path)
+                    .status()
+                    .is_ok_and(|status| status.success())
+            });
+        if !opened {
+            return Err("Spotlight에서 ‘키체인 접근’을 검색해 직접 열어주세요.".into());
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn manage(app: AppHandle) -> Result<()> {
     let manager = app
         .get_webview_window("manager")
@@ -253,7 +288,13 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
-            snapshot, change, secret, manage, hide_panel, quit
+            snapshot,
+            change,
+            secret,
+            open_keychain_access,
+            manage,
+            hide_panel,
+            quit
         ])
         .run(tauri::generate_context!())
         .expect("DevSwitch 시작 실패");

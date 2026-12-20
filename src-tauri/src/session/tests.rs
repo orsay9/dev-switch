@@ -424,3 +424,37 @@ fn keychain_rejects_forged_references_denial_and_missing_replacement() {
         "empty"
     );
 }
+
+#[test]
+fn keychain_addresses_are_stable_until_unregistered_and_never_switch() {
+    use secrets::Operation::*;
+    let (_dir, mut s) = fixture();
+    for id in ["first", "second"] {
+        let mut draft = secret_set(id, "");
+        if let Data::Environment { variables } = &mut draft.data {
+            variables.remove(0);
+        }
+        s.edit("".into(), Some(draft)).unwrap();
+        assert!(s.switch(id, true).is_err());
+        s.secret(id, "API_TOKEN", Add).unwrap();
+    }
+    let address =
+        |s: &Session<Fake>| s.rows().unwrap()[1]["data"]["variables"][0]["account"].clone();
+    let original = address(&s);
+    assert_eq!(original.as_str().unwrap().len(), 64);
+    assert_ne!(
+        original,
+        s.rows().unwrap()[2]["data"]["variables"][0]["account"]
+    );
+    assert!(s.switch("first", true).is_err());
+    assert!(s.switch("first", false).is_err());
+    s.disable_all().unwrap();
+    assert!(!s.has_records());
+    assert!(s.env.values.borrow().is_empty());
+    s.secret("first", "API_TOKEN", Replace).unwrap();
+    assert_eq!(address(&s), original);
+    s.secret("first", "API_TOKEN", Remove).unwrap();
+    assert!(address(&s).is_null());
+    s.secret("first", "API_TOKEN", Add).unwrap();
+    assert_ne!(address(&s), original);
+}

@@ -270,7 +270,7 @@ impl<E: Environment> Session<E> {
                 }
             }
             let message = if set.locked() {
-                Some("Keychain 저장 전용 · 비밀값 전달 방식이 정해지지 않아 세트 전체를 켤 수 없습니다.".into())
+                Some("Keychain 관리 전용입니다. 일반 변수는 별도 세트에서 전환하세요.".into())
             } else if issues.is_empty() {
                 self.errors.get(&set.id).cloned()
             } else {
@@ -289,7 +289,7 @@ impl<E: Environment> Session<E> {
 
     pub fn switch(&mut self, id: &str, target: bool) -> Result<()> {
         if self.find(id)?.locked() {
-            return Err("Keychain 저장 전용 세트입니다.".into());
+            return Err("Keychain 항목은 전환할 수 없습니다.".into());
         }
         self.check_config()?;
         let is_hosts = matches!(self.find(id)?.data, Data::Hosts { .. });

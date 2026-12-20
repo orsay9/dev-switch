@@ -5,7 +5,7 @@ import "./style.css";
 
 type Variable =
   | { source: "plain"; key: string; value: string }
-  | { source: "keychain"; key: string; state: "empty" | "registered" | "missing" | "unknown" };
+  | { source: "keychain"; key: string; account: string | null; state: "empty" | "registered" | "missing" | "unknown" };
 function locked(row: Row) {
   return !row.data || (row.data.kind === "environment" &&
     row.data.variables.some(v => v.source === "keychain"));
@@ -66,7 +66,7 @@ function button(text: string, click: () => void, className = "") {
 }
 function status(row: Row) {
   return locked(row)
-    ? "잠김"
+    ? "관리 전용"
     : row.attention
       ? "확인 필요"
       : row.enabled
@@ -96,10 +96,11 @@ function render() {
   document.querySelector("#count")!.textContent =
     rows.filter((r) => r.enabled && !r.attention).length + "개 켜짐";
   nav.replaceChildren();
-  for (const kind of ["hosts", "environment"] as const) {
-    const group = rows.filter((r) => r.kind === kind);
+  for (const kind of ["hosts", "environment", "keychain"] as const) {
+    if (!manager && kind === "keychain") continue;
+    const group = rows.filter(r => (locked(r) ? "keychain" : r.kind) === kind);
     if (!group.length) continue;
-    nav.append(element("h3", kinds[kind]));
+    nav.append(element("h3", kind === "keychain" ? "Keychain" : kinds[kind]));
     for (const row of group) {
       const block = element("div", "", "block");
       const line = element("div", "", "line");
@@ -140,7 +141,7 @@ function render() {
       nav.append(block);
     }
   }
-  if (!rows.length)
+  if (!nav.children.length)
     nav.append(
       element(
         "p",
@@ -279,7 +280,8 @@ function renderEditor() {
     kind.setAttribute("aria-label", "세트 종류");
     for (const [value, label] of Object.entries(kinds))
       kind.add(new Option(label, value));
-    kind.value = row?.kind ?? (live ? "environment" : "hosts");
+    if (live) kind.add(new Option("Keychain", "keychain"));
+    kind.value = row && locked(row) ? "keychain" : row?.kind ?? (live ? "environment" : "hosts");
     kind.disabled = !!row;
     const title = element("div", "", "title");
     title.append(name, kind);
@@ -290,7 +292,7 @@ function renderEditor() {
     hosts.spellcheck = false;
     hosts.value = row?.data?.kind === "hosts" ? row.data.content : "";
     const vars = element("div", "", "vars");
-    function addSecret(v?: Extract<Variable, {source:"keychain"}>) {
+    function addSecretTo(list: HTMLElement, v?: Extract<Variable, {source:"keychain"}>) {
       const pair = element("div", "", "pair secret");
       const key = input("비밀키 이름", v?.key ?? "");
       const state = v?.state;
@@ -314,12 +316,40 @@ function renderEditor() {
         if (state !== "empty")
           pair.append(button("등록 해제…", () => operate("remove"), "unregister"));
       }
+      if (v?.account) {
+        const details = element("details");
+        details.append(element("summary", "조회 정보"));
+        for (const [label, value] of [["Service", "app.devswitch.demo.secret.v1"], ["Account", v.account]] as const) {
+          const field = input(label, value);
+          field.readOnly = true;
+          field.onclick = () => field.select();
+          details.append(element("small", label), field);
+        }
+        const guide = element("details", "", "access-guide");
+        const steps = element("ol");
+        steps.append(
+          element("li", "키체인 접근에서 ‘로그인’ → ‘암호’를 선택하고 DevSwitch를 검색하세요."),
+          element("li", `‘DevSwitch · ${v.key}’를 두 번 클릭하고 계정이 위 Account와 같은지 확인하세요.`),
+          element("li", "‘접근 제어’ → ‘접근 허용 전 확인’을 선택하세요. 항상 허용 목록에서 해제할 앱(예: java)만 선택하고 −를 누르세요."),
+          element("li", "‘변경 사항 저장’ 후 앱을 다시 실행해 권한을 묻는지 확인하세요."),
+        );
+        guide.append(element("summary", "‘항상 허용’ 해제 방법"), steps,
+          element("p", "DevSwitch나 암호 항목 자체는 삭제하지 마세요. 이미 읽은 값은 회수되지 않습니다."));
+        details.append(
+          element("p", "같은 Java 실행 파일을 쓰는 다른 프로젝트도 접근할 수 있어 ‘한 번 허용’을 권장합니다."),
+          button("키체인 접근 열기 ↗", () => {
+            void perform(() => invoke("open_keychain_access"), "키체인 접근에서 DevSwitch를 검색하세요.");
+          }, "open-keychain"),
+          guide,
+        );
+        pair.append(details);
+      }
       if (!key.readOnly)
         pair.append(button("−", () => {pair.remove(); dirty = true;}));
-      vars.append(pair);
+      list.append(pair);
     }
     function addVar(v?: Variable) {
-      if (v?.source === "keychain") return addSecret(v);
+      if (v?.source === "keychain") return addSecretTo(vars, v);
       const pair = element("div", "", "pair");
       const remove = button("−", () => {
         pair.remove();
@@ -335,7 +365,17 @@ function renderEditor() {
     }
     if (row?.data?.kind === "environment") row.data.variables.forEach(addVar);
     else addVar();
+    const keys = element("div", "", "vars");
     function showFields() {
+      if (kind.value === "keychain") {
+        // Keep unsaved plain inputs separate when switching the new-set type.
+        const list = row ? vars : keys;
+        if (!list.children.length) addSecretTo(list);
+        fields.replaceChildren(element("h3", "비밀키 이름을 저장한 뒤 ‘등록…’에서 값을 입력하세요."), list,
+          button("＋ 비밀키 추가", () => { addSecretTo(list); dirty = true; }, "add-secret"),
+          element("p", "앱이 Keychain에서 직접 조회합니다. ‘등록 해제’는 항목을 삭제합니다. 모두 끄기·종료 시에는 보관합니다."));
+        return;
+      }
       if (kind.value === "hosts")
         fields.replaceChildren(element("h3", live ? "Hosts · 시스템 전체 · 앱 실행 후 첫 변경 시 관리자 인증" : "IP 주소와 호스트 이름"), hosts);
       else
@@ -352,16 +392,7 @@ function renderEditor() {
             dirty = true;
           }),
         );
-      if (live && kind.value === "environment") {
-        fields.append(button("＋ 비밀키 추가", () => {
-          const first = vars.querySelector(".pair:not(.secret)");
-          if (vars.children.length === 1 && first &&
-              Array.from(first.querySelectorAll("input")).every(el => !el.value)) first.remove();
-          addSecret();
-          dirty = true;
-        }, "add-secret"), element("p",
-          "비밀키 이름을 저장한 뒤 ‘등록…’에서 값을 입력하세요. Keychain 저장 전용으로, 세트 전체가 잠깁니다. ‘등록 해제’는 해당 항목을 삭제합니다. 모두 끄기·종료 시에는 보관합니다."));
-      }
+
     }
     kind.onchange = showFields;
     showFields();
@@ -393,7 +424,7 @@ function renderEditor() {
         () => {
           const id = row?.id ?? crypto.randomUUID();
           const variables = Array.from(
-            vars.querySelectorAll(".pair"),
+            (kind.value === "keychain" && !row ? keys : vars).querySelectorAll(".pair"),
             (pair) => {
               const [key, value] = pair.querySelectorAll("input");
               if (pair.classList.contains("secret"))
@@ -416,7 +447,7 @@ function renderEditor() {
             {
               action: "edit",
               id: row?.id ?? "",
-              draft: { id, name: name.value.trim(), kind: kind.value, ...data },
+              draft: { id, name: name.value.trim(), kind: kind.value === "keychain" ? "environment" : kind.value, ...data },
             },
             "저장했습니다.",
             () => {
@@ -501,7 +532,7 @@ if (manager) {
     confirmAction(
       live
         ? "데모로 돌아갑니다. Mac 세트 정의와 새 탭 연동 설정은 별도로 유지됩니다."
-        : "데모 상태는 초기화됩니다. Hosts는 앱 실행 후 첫 변경 시 관리자 인증을 거쳐 시스템 전체에 적용되며 종료 후에도 유지됩니다. Mac 세션에서 켠 일반 변수는 새 앱에 전달될 수 있고 종료 후에도 유지됩니다. 일반 값은 평문으로 저장되고 명령 인자에 노출됩니다. 토큰은 비밀키로만 등록하세요. Keychain 저장 전용입니다.",
+        : "데모 상태는 초기화됩니다. Hosts는 앱 실행 후 첫 변경 시 관리자 인증을 거쳐 시스템 전체에 적용되며 종료 후에도 유지됩니다. Mac 세션에서 켠 일반 변수는 새 앱에 전달될 수 있고 종료 후에도 유지됩니다. 일반 값은 평문으로 저장되고 명령 인자에 노출됩니다. 토큰은 비밀키로만 등록하세요. 비밀키는 Keychain에서만 관리합니다.",
       live ? "데모로 전환" : "Mac 세션 사용",
       () => change({ action: "mode", target: !live }),
     );

@@ -1,7 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <Security/Security.h>
 
-// The only native entry point. No password, arbitrary query or service crosses FFI.
+// Registration and metadata entry point. No password, arbitrary query or service crosses FFI.
 // 0 = metadata only, 1 = add, 2 = replace, 3 = unregister.
 static NSString *const service = @"app.devswitch.demo.secret.v1";
 #define K(name) ((__bridge NSString *)name)

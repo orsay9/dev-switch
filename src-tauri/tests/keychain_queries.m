@@ -13,12 +13,12 @@ static void checkIdentity(NSDictionary *query) {
     assert([query[(__bridge id)kSecClass] isEqual:(__bridge id)kSecClassGenericPassword]);
     assert([query[(__bridge id)kSecAttrService] isEqual:@"app.devswitch.demo.secret.v1"]);
     assert([query[(__bridge id)kSecAttrAccount] isEqual:expected]);
-    assert(!query[(__bridge id)kSecReturnData]);
 }
 static OSStatus lookup(CFDictionaryRef raw, CFTypeRef *out) {
     NSDictionary *query = (__bridge NSDictionary *)raw;
     checkIdentity(query);
     assert(!query[(__bridge id)kSecValueData]);
+    assert(!query[(__bridge id)kSecReturnData]);
     if (!saved) return errSecItemNotFound;
     *out = CFBridgingRetain(duplicate ? @[saved,saved] : @[saved]);
     return errSecSuccess;
