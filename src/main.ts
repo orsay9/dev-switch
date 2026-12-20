@@ -3,7 +3,13 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./style.css";
 
-type Variable = { source: "plain"; key: string; value: string };
+type Variable =
+  | { source: "plain"; key: string; value: string }
+  | { source: "keychain"; key: string; state: "empty" | "registered" | "missing" | "unknown" };
+function locked(row: Row) {
+  return !row.data || (row.data.kind === "environment" &&
+    row.data.variables.some(v => v.source === "keychain"));
+}
 type Data =
   | { kind: "hosts"; content: string }
   | { kind: "environment"; variables: Variable[] };
@@ -59,7 +65,7 @@ function button(text: string, click: () => void, className = "") {
   return el;
 }
 function status(row: Row) {
-  return !row.data
+  return locked(row)
     ? "잠김"
     : row.attention
       ? "확인 필요"
@@ -118,7 +124,7 @@ function render() {
           "aria-checked",
           String(row.enabled && !row.attention),
         );
-        toggle.disabled = !row.data || row.attention;
+        toggle.disabled = locked(row) || row.attention;
         line.append(toggle);
       }
       block.append(line);
@@ -175,13 +181,16 @@ async function refresh() {
     output.textContent = String(e);
   }
 }
-async function change(request: object, success = "", after?: () => void) {
+function change(request: object, success = "", after?: () => void) {
+  return perform(() => invoke("change", { request, live }), success, after);
+}
+async function perform(run: () => Promise<void>, success: string, after?: () => void) {
   if (busy) return;
   busy = true;
   root.inert = true;
   output.textContent = "처리 중…";
   try {
-    await invoke("change", { request, live });
+    await run();
     after?.();
     output.textContent = success;
   } catch (e) {
@@ -281,7 +290,36 @@ function renderEditor() {
     hosts.spellcheck = false;
     hosts.value = row?.data?.kind === "hosts" ? row.data.content : "";
     const vars = element("div", "", "vars");
+    function addSecret(v?: Extract<Variable, {source:"keychain"}>) {
+      const pair = element("div", "", "pair secret");
+      const key = input("비밀키 이름", v?.key ?? "");
+      const state = v?.state;
+      key.readOnly = !!state && state !== "empty";
+      pair.append(key, element("small", state
+        ? {empty:"미등록", registered:"등록됨", missing:"항목 없음", unknown:"확인 불가"}[state]
+        : "저장 후 등록"));
+      function operate(op: "add" | "replace" | "remove") {
+        if (!row || !v || busy) return;
+        if (dirty) {
+          output.textContent = "세트 변경을 먼저 저장하세요.";
+          return;
+        }
+        void perform(() => invoke("secret", {id:row.id, key:v.key, op}),
+          op === "remove" ? "Keychain 등록을 해제했습니다." : "Keychain에 저장했습니다.");
+      }
+      if (state && state !== "unknown") {
+        pair.append(state === "registered"
+          ? button("교체…", () => operate("replace"), "replace")
+          : button("등록…", () => operate("add"), "register"));
+        if (state !== "empty")
+          pair.append(button("등록 해제…", () => operate("remove"), "unregister"));
+      }
+      if (!key.readOnly)
+        pair.append(button("−", () => {pair.remove(); dirty = true;}));
+      vars.append(pair);
+    }
     function addVar(v?: Variable) {
+      if (v?.source === "keychain") return addSecret(v);
       const pair = element("div", "", "pair");
       const remove = button("−", () => {
         pair.remove();
@@ -305,7 +343,7 @@ function renderEditor() {
           element(
             "h3",
             live
-              ? "Mac 세션 · 평문 저장 및 명령 인자 노출 · 비밀값 금지"
+              ? "일반 값은 평문 저장 · 토큰은 반드시 비밀키로 추가하세요"
               : "일반 환경변수 · 평문 저장, 토큰 입력 금지",
           ),
           vars,
@@ -314,6 +352,16 @@ function renderEditor() {
             dirty = true;
           }),
         );
+      if (live && kind.value === "environment") {
+        fields.append(button("＋ 비밀키 추가", () => {
+          const first = vars.querySelector(".pair:not(.secret)");
+          if (vars.children.length === 1 && first &&
+              Array.from(first.querySelectorAll("input")).every(el => !el.value)) first.remove();
+          addSecret();
+          dirty = true;
+        }, "add-secret"), element("p",
+          "비밀키 이름을 저장한 뒤 ‘등록…’에서 값을 입력하세요. Keychain 저장 전용으로, 세트 전체가 잠깁니다. ‘등록 해제’는 해당 항목을 삭제합니다. 모두 끄기·종료 시에는 보관합니다."));
+      }
     }
     kind.onchange = showFields;
     showFields();
@@ -348,6 +396,8 @@ function renderEditor() {
             vars.querySelectorAll(".pair"),
             (pair) => {
               const [key, value] = pair.querySelectorAll("input");
+              if (pair.classList.contains("secret"))
+                return { source: "keychain", key: key!.value, secretRef: "" };
               return { source: "plain", key: key!.value, value: value!.value };
             },
           );
@@ -395,7 +445,7 @@ function renderEditor() {
       row.message ? "warning" : "",
     ),
   );
-  if (!row.attention)
+  if (!row.attention && !locked(row))
     testing.append(button(row.enabled ? "끄기" : "켜기", () => switchSet(row)));
   if (live && row.attention && row.kind === "hosts" && row.enabled)
     testing.append(button("해제 재시도", () => switchSet(row)));
@@ -411,7 +461,7 @@ function renderEditor() {
       ),
     );
   }
-  if (live)
+  if (live && !locked(row))
     testing.append(
       element(
         "p",
@@ -451,7 +501,7 @@ if (manager) {
     confirmAction(
       live
         ? "데모로 돌아갑니다. Mac 세트 정의와 새 탭 연동 설정은 별도로 유지됩니다."
-        : "데모 상태는 초기화됩니다. Hosts는 앱 실행 후 첫 변경 시 관리자 인증을 거쳐 시스템 전체에 적용되며 종료 후에도 유지됩니다. Mac 세션에서 켠 일반 변수는 새 앱에 전달될 수 있고 종료 후에도 유지됩니다. 값은 평문으로 저장되고 명령 인자에 노출됩니다. 토큰 등 비밀값은 입력하지 마세요.",
+        : "데모 상태는 초기화됩니다. Hosts는 앱 실행 후 첫 변경 시 관리자 인증을 거쳐 시스템 전체에 적용되며 종료 후에도 유지됩니다. Mac 세션에서 켠 일반 변수는 새 앱에 전달될 수 있고 종료 후에도 유지됩니다. 일반 값은 평문으로 저장되고 명령 인자에 노출됩니다. 토큰은 비밀키로만 등록하세요. Keychain 저장 전용입니다.",
       live ? "데모로 전환" : "Mac 세션 사용",
       () => change({ action: "mode", target: !live }),
     );

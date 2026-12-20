@@ -1,0 +1,241 @@
+use super::*;
+use crate::config::Variable;
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+const EMPTY: &str = "unregistered";
+const ERROR: &str = "Keychain 상태나 소유권을 확인하지 못했습니다. 항목과 접근 권한을 확인하세요.";
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+#[repr(i32)]
+pub enum Operation {
+    #[serde(skip)]
+    Status = 0,
+    Add,
+    Replace,
+    Remove,
+}
+
+fn secrets(set: &Set) -> impl Iterator<Item = (&str, &str)> {
+    let vars = match &set.data {
+        Data::Environment { variables } => variables.as_slice(),
+        _ => &[],
+    };
+    vars.iter().filter_map(|v| match v {
+        Variable::Keychain { key, secret_ref } => Some((key.as_str(), secret_ref.as_str())),
+        _ => None,
+    })
+}
+
+fn account(id: &str, key: &str, reference: &str) -> Result<String> {
+    let uuid = Uuid::parse_str(reference).map_err(|_| ERROR)?;
+    if uuid.to_string() != reference || uuid.get_version_num() != 4 {
+        return Err(ERROR.into());
+    }
+    let mut hash = Sha256::new();
+    hash.update(uuid.as_bytes());
+    hash.update((id.len() as u64).to_be_bytes());
+    hash.update(id);
+    hash.update(key);
+    use std::fmt::Write;
+    let mut address = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(address, "{byte:02x}").unwrap();
+    }
+    Ok(address)
+}
+
+// Only app-generated references from a saved set can reach the adapter.
+#[derive(Default)]
+pub(super) struct Vault {
+    #[cfg(any(test, feature = "smoke"))]
+    pub(super) items: BTreeMap<String, usize>,
+    #[cfg(any(test, feature = "smoke"))]
+    pub(super) denied: bool,
+}
+impl Vault {
+    #[cfg(not(any(test, feature = "smoke")))]
+    fn run(&self, op: Operation, account: &str, key: &str, name: &str) -> Result<bool> {
+        use std::ffi::{c_char, CString};
+        unsafe extern "C" {
+            fn ds_keychain(
+                op: i32,
+                account: *const c_char,
+                key: *const c_char,
+                name: *const c_char,
+            ) -> i32;
+        }
+        let account = CString::new(account).map_err(|_| ERROR)?;
+        let key = CString::new(key).map_err(|_| ERROR)?;
+        let name = CString::new(name).map_err(|_| ERROR)?;
+        // All NUL-terminated strings live until the synchronous call returns.
+        match unsafe { ds_keychain(op as i32, account.as_ptr(), key.as_ptr(), name.as_ptr()) } {
+            0 => Ok(false),
+            1 => Ok(true),
+            -2 => Err("취소했습니다.".into()),
+            -3 => Err("비밀값은 1~4096바이트로 입력하세요.".into()),
+            _ => Err(ERROR.into()),
+        }
+    }
+
+    fn status(&self, account: &str, key: &str) -> Result<bool> {
+        #[cfg(any(test, feature = "smoke"))]
+        {
+            let _ = (key, Operation::Status);
+            if self.denied {
+                return Err(ERROR.into());
+            }
+            Ok(self.items.contains_key(account))
+        }
+        #[cfg(not(any(test, feature = "smoke")))]
+        self.run(Operation::Status, account, key, "")
+    }
+
+    fn apply(&mut self, op: Operation, account: &str, key: &str, name: &str) -> Result<()> {
+        #[cfg(any(test, feature = "smoke"))]
+        {
+            let _ = name;
+            let found = self.status(account, key)?;
+            match op {
+                Operation::Add if !found => {
+                    self.items.insert(account.into(), 1);
+                }
+                Operation::Replace if found => *self.items.get_mut(account).unwrap() += 1,
+                Operation::Remove => {
+                    self.items.remove(account);
+                }
+                _ => return Err(ERROR.into()),
+            }
+        }
+        #[cfg(not(any(test, feature = "smoke")))]
+        if self.run(op, account, key, name)? != (op != Operation::Remove) {
+            return Err(ERROR.into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn validate(set: &Set) -> Result<()> {
+    if !set.locked() {
+        return entries(set).map(|_| ());
+    }
+    set.entries()?;
+    for (key, r) in secrets(set) {
+        if r != EMPTY {
+            account(&set.id, key, r)?;
+        }
+    }
+    let mut plain = set.clone();
+    if let Data::Environment { variables } = &mut plain.data {
+        variables.retain(|v| matches!(v, Variable::Plain { .. }));
+        if !variables.is_empty() {
+            entries(&plain)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn prepare(old: Option<&Set>, draft: &mut Option<Set>) -> Result<()> {
+    let mut refs: BTreeMap<_, _> = old.into_iter().flat_map(secrets).collect();
+    if let Some(Set {
+        data: Data::Environment { variables },
+        ..
+    }) = draft
+    {
+        for v in variables {
+            if let Variable::Keychain { key, secret_ref } = v {
+                if !secret_ref.is_empty() {
+                    return Err("외부 Keychain 참조를 지정할 수 없습니다.".into());
+                }
+                *secret_ref = refs.remove(key.as_str()).unwrap_or(EMPTY).into();
+            }
+        }
+    }
+    if refs.values().any(|r| *r != EMPTY) {
+        return Err("삭제하거나 키를 바꾸기 전에 먼저 Keychain 등록을 해제하세요.".into());
+    }
+    Ok(())
+}
+
+impl<E: Environment> Session<E> {
+    pub(super) fn view(&self, set: &Set) -> Result<serde_json::Value> {
+        let Data::Environment { variables } = &set.data else {
+            return Ok(serde_json::json!(set.data));
+        };
+        let mut visible = Vec::new();
+        for v in variables {
+            match v {
+                Variable::Plain { .. } => visible.push(serde_json::json!(v)),
+                Variable::Keychain { key, secret_ref } => {
+                    let state = if secret_ref == EMPTY {
+                        "empty"
+                    } else {
+                        match self.vault.status(&account(&set.id, key, secret_ref)?, key) {
+                            Ok(true) => "registered",
+                            Ok(false) => "missing",
+                            Err(_) => "unknown",
+                        }
+                    };
+                    visible.push(serde_json::json!({"source":"keychain","key":key,"state":state}));
+                }
+            }
+        }
+        Ok(serde_json::json!({"kind":"environment","variables":visible}))
+    }
+
+    fn save_ref(&mut self, id: &str, key: &str, value: &str) -> Result<()> {
+        self.check_config()?;
+        let mut next = self.config.clone();
+        let set = next.sets.iter_mut().find(|s| s.id == id).ok_or(ERROR)?;
+        let Data::Environment { variables } = &mut set.data else {
+            return Err(ERROR.into());
+        };
+        let reference = variables
+            .iter_mut()
+            .find_map(|v| match v {
+                Variable::Keychain { key: k, secret_ref } if k == key => Some(secret_ref),
+                _ => None,
+            })
+            .ok_or(ERROR)?;
+        *reference = value.into();
+        next.store(&self.path.join("config.json"))?;
+        self.config = next;
+        Ok(())
+    }
+
+    pub fn secret(&mut self, id: &str, key: &str, op: Operation) -> Result<()> {
+        self.check_config()?;
+        let set = self.find(id)?;
+        if self.journal.contains_key(id) {
+            return Err("먼저 세트를 꺼주세요.".into());
+        }
+        let name = set.name.clone();
+        let mut reference = secrets(set)
+            .find(|(k, _)| *k == key)
+            .ok_or(ERROR)?
+            .1
+            .to_owned();
+        let fresh = reference == EMPTY;
+        if fresh {
+            if op != Operation::Add {
+                return Err(ERROR.into());
+            }
+            // Persist the address first: even a crash after SecItemAdd cannot orphan it.
+            reference = Uuid::new_v4().to_string();
+            self.save_ref(id, key, &reference)?;
+        }
+        let address = account(id, key, &reference)?;
+        if let Err(error) = self.vault.apply(op, &address, key, &name) {
+            // If creation failed ambiguously, retain the address unless absence is confirmed.
+            if fresh && self.vault.status(&address, key) == Ok(false) {
+                self.save_ref(id, key, EMPTY)?;
+            }
+            return Err(error);
+        }
+        if op == Operation::Remove {
+            self.save_ref(id, key, EMPTY)?;
+        }
+        Ok(())
+    }
+}

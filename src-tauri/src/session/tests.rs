@@ -335,3 +335,92 @@ fn releasing_owner_clears_stale_conflicts() {
         assert!(s.rows().unwrap()[index]["message"].is_null());
     }
 }
+
+fn secret_set(id: &str, reference: &str) -> Set {
+    let mut draft = set(id, &[("REGION", "local")]);
+    if let Data::Environment { variables } = &mut draft.data {
+        variables.push(Variable::Keychain {
+            key: "API_TOKEN".into(),
+            secret_ref: reference.into(),
+        });
+    }
+    draft
+}
+
+#[test]
+fn keychain_scopes_same_key_to_one_set_and_preserves_other_items() {
+    use secrets::Operation::*;
+    let (dir, mut s) = fixture();
+    s.vault.items.insert("unrelated".into(), 11);
+    for id in ["first", "second"] {
+        s.edit("".into(), Some(secret_set(id, ""))).unwrap();
+        s.secret(id, "API_TOKEN", Add).unwrap();
+        assert!(s.secret(id, "API_TOKEN", Add).is_err());
+        assert!(s.switch(id, true).is_err());
+    }
+    assert!(s.env.values.borrow().is_empty());
+    assert_eq!(s.vault.items.len(), 3);
+    s.disable_all().unwrap();
+    let mut renamed = secret_set("first", "");
+    renamed.name = "renamed".into();
+    s.edit("first".into(), Some(renamed)).unwrap();
+    let snapshot = serde_json::to_string(&s.rows().unwrap()).unwrap();
+    assert!(!snapshot.contains("secretRef"));
+    assert_eq!(snapshot.matches("registered").count(), 2);
+    assert!(s.edit("first".into(), None).is_err());
+    assert!(s
+        .edit("first".into(), Some(set("first", &[("A", "a")])))
+        .is_err());
+    s.secret("first", "API_TOKEN", Replace).unwrap();
+    assert_eq!(s.vault.items.values().filter(|&&v| v == 2).count(), 1);
+    s.secret("first", "API_TOKEN", Remove).unwrap();
+    assert_eq!(s.vault.items.len(), 2);
+    assert_eq!(s.vault.items["unrelated"], 11);
+    assert_eq!(
+        s.rows().unwrap()[2]["data"]["variables"][1]["state"],
+        "registered"
+    );
+    s.edit("first".into(), None).unwrap();
+    let vault = std::mem::take(&mut s.vault);
+    drop(s);
+    let mut reopened = Session::open(dir.path().into(), Fake::default()).unwrap();
+    reopened.vault = vault;
+    reopened.secret("second", "API_TOKEN", Remove).unwrap();
+    assert_eq!(reopened.vault.items.len(), 1);
+    assert_eq!(reopened.vault.items["unrelated"], 11);
+}
+
+#[test]
+fn keychain_rejects_forged_references_denial_and_missing_replacement() {
+    use secrets::Operation::*;
+    let (_dir, mut s) = fixture();
+    assert!(s
+        .edit(
+            "".into(),
+            Some(secret_set("bad", &uuid::Uuid::new_v4().to_string()))
+        )
+        .is_err());
+    s.edit("".into(), Some(secret_set("secret", ""))).unwrap();
+    assert!(s.secret("secret", "REGION", Add).is_err());
+    assert!(s.secret("dev", "API_TOKEN", Remove).is_err());
+    s.secret("secret", "API_TOKEN", Add).unwrap();
+    s.vault.denied = true;
+    assert!(s.secret("secret", "API_TOKEN", Remove).is_err());
+    assert_eq!(
+        s.rows().unwrap()[1]["data"]["variables"][1]["state"],
+        "unknown"
+    );
+    assert_eq!(s.vault.items.len(), 1);
+    s.vault.denied = false;
+    s.vault.items.clear();
+    assert!(s.secret("secret", "API_TOKEN", Replace).is_err());
+    assert_eq!(
+        s.rows().unwrap()[1]["data"]["variables"][1]["state"],
+        "missing"
+    );
+    s.secret("secret", "API_TOKEN", Remove).unwrap();
+    assert_eq!(
+        s.rows().unwrap()[1]["data"]["variables"][1]["state"],
+        "empty"
+    );
+}

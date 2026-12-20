@@ -516,6 +516,7 @@ dependencies = [
 name = "devswitch"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "libc",
  "objc2-app-kit",
  "objc2-foundation",
@@ -525,6 +526,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]

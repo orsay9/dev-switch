@@ -159,6 +159,33 @@ async fn change(
     result
 }
 
+// Synchronous Tauri commands run on the main thread for the native secure prompt.
+#[tauri::command]
+fn secret(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, Shared>,
+    id: String,
+    key: String,
+    op: session::secrets::Operation,
+) -> Result<()> {
+    if window.label() != "manager" {
+        return Err("설정 관리에서만 가능합니다.".into());
+    }
+    let result = {
+        let mut guard = state
+            .try_lock()
+            .map_err(|_| "다른 작업이 진행 중입니다. 다시 시도하세요.")?;
+        let ws = guard.as_mut().map_err(|e| e.clone())?;
+        let Mode::Live(s) = &mut ws.mode else {
+            return Err("데모에서는 지원하지 않습니다.".into());
+        };
+        s.secret(&id, &key, op)
+    };
+    let _ = app.emit("changed", ());
+    result
+}
+
 #[tauri::command]
 fn manage(app: AppHandle) -> Result<()> {
     let manager = app
@@ -226,7 +253,7 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
-            snapshot, change, manage, hide_panel, quit
+            snapshot, change, secret, manage, hide_panel, quit
         ])
         .run(tauri::generate_context!())
         .expect("DevSwitch 시작 실패");

@@ -1,3 +1,4 @@
+pub mod secrets;
 pub mod zsh;
 use crate::{
     config::{Config, Data, Result, Set},
@@ -23,6 +24,7 @@ type Journal = BTreeMap<String, BTreeMap<String, Record>>;
 
 pub struct Session<E> {
     config: Config,
+    vault: secrets::Vault,
     path: PathBuf,
     journal: Journal,
     env: E,
@@ -115,7 +117,7 @@ impl<E: Environment> Session<E> {
         };
         for set in &config.sets {
             if matches!(set.data, Data::Environment { .. }) {
-                entries(set)?;
+                secrets::validate(set)?;
             }
         }
         let journal: Journal = match fs::read(path.join("recovery.json")) {
@@ -144,6 +146,7 @@ impl<E: Environment> Session<E> {
         Ok(Self {
             hosts: crate::hosts::Hosts::open(&path)?,
             config,
+            vault: secrets::Vault::default(),
             path,
             journal,
             env,
@@ -171,11 +174,17 @@ impl<E: Environment> Session<E> {
             .ok_or_else(|| "세트를 다시 선택하세요.".into())
     }
 
-    pub fn edit(&mut self, id: String, draft: Option<Set>) -> Result<()> {
+    pub fn edit(&mut self, id: String, mut draft: Option<Set>) -> Result<()> {
         let mut next = self.config.clone();
+        let old = if id.is_empty() {
+            None
+        } else {
+            Some(self.find(&id)?)
+        };
+        secrets::prepare(old, &mut draft)?;
         if let Some(set) = &draft {
             if matches!(set.data, Data::Environment { .. }) {
-                entries(set)?;
+                secrets::validate(set)?;
             }
         }
         if id.is_empty() {
@@ -260,7 +269,9 @@ impl<E: Environment> Session<E> {
                     issues.push("일부만 적용됨".into());
                 }
             }
-            let message = if issues.is_empty() {
+            let message = if set.locked() {
+                Some("Keychain 저장 전용 · 비밀값 전달 방식이 정해지지 않아 세트 전체를 켤 수 없습니다.".into())
+            } else if issues.is_empty() {
                 self.errors.get(&set.id).cloned()
             } else {
                 Some(format!(
@@ -269,7 +280,7 @@ impl<E: Environment> Session<E> {
                 ))
             };
             rows.push(serde_json::json!({
-                "id":set.id,"name":set.name,"kind":"environment","data":set.data,
+                "id":set.id,"name":set.name,"kind":"environment","data":self.view(set)?,
                 "enabled":active.is_some(),"attention":!issues.is_empty(),"message":message
             }));
         }
@@ -277,7 +288,9 @@ impl<E: Environment> Session<E> {
     }
 
     pub fn switch(&mut self, id: &str, target: bool) -> Result<()> {
-        self.find(id)?;
+        if self.find(id)?.locked() {
+            return Err("Keychain 저장 전용 세트입니다.".into());
+        }
         self.check_config()?;
         let is_hosts = matches!(self.find(id)?.data, Data::Hosts { .. });
         self.errors.remove(id);

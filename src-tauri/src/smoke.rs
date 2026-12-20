@@ -107,6 +107,25 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 wait(&editor, "!document.querySelector('fieldset').disabled");
                 assert_eq!(std::fs::read(&file).unwrap(), b"127.0.0.1 localhost");
                 println!("PASS: Hosts editor, apply and restore (temporary file)");
+                click(&editor, "#add");
+                click(&editor, ".add-secret");
+                eval(&editor,"document.querySelector('.title input').value='Vault';document.querySelector('.secret input').value='API_TOKEN';true");
+                click(&editor, ".primary");
+                wait(&editor, "!!document.querySelector('.register')");
+                click(&editor, ".register");
+                wait(&editor, "!!document.querySelector('.replace') && !document.querySelector('.testing button')");
+                click(&editor, ".replace");
+                wait(
+                    &editor,
+                    "document.querySelector('output').innerText.includes('저장했습니다')",
+                );
+                wait(&panel, "document.querySelectorAll('.toggle').length===3 && document.querySelectorAll('.toggle')[2].disabled");
+                click(&editor, ".unregister");
+                wait(
+                    &editor,
+                    "document.querySelector('.secret').innerText.includes('미등록')",
+                );
+                println!("PASS: Keychain add, replace, lock and unregister (memory)");
                 return;
             }
             wait(&panel, "document.querySelectorAll('.toggle').length===4");

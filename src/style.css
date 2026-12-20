@@ -298,3 +298,18 @@ article > p {
 #zsh {
   margin-top: 8px;
 }
+.add-secret {
+  margin-left: 8px;
+}
+fieldset p {
+  margin-top: 10px;
+  line-height: 1.6;
+}
+.secret {
+  padding: 8px;
+  background: #eff6f2;
+  border-radius: 8px;
+}
+.secret button {
+  white-space: nowrap;
+}
