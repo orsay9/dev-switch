@@ -125,7 +125,7 @@ M4에서 [Rust 세션](../src-tauri/src/session/secrets.rs)은 저장된 비밀�
 
 사용자 확인: 사내 처리기는 `environment.getProperty("vault-config.token")`으로 읽는다. Vault URL 변경에는 사내 라이브러리 수정이 필요하므로 프록시는 우선 제외한다. 개인 로컬 설정으로 앱 JVM에만 연동 모듈을 추가하고, 사내 처리기보다 먼저 Spring `PropertySource`에서 `VAULT_ACCESS_TOKEN`을 제공하는 방식을 검증한다. OS 환경변수나 JVM 시스템 속성에 토큰을 쓰지 않는다.
 
-실제 적용 전 두 실행 경로의 클래스패스·처리기 순서·플레이스홀더 해석을 확인한다. 기존 값과 충돌하거나 인증되지 않은 요청이면 다른 토큰으로 대체하지 않고 연동 대상의 시작을 중단하는 동작을 검증한다. 로컬 모듈 로드 자체는 호출자 인증이 아니다. 허용된 앱 인스턴스를 구별할 수 있어야 하며, 토큰을 받는 JVM 내부 코드는 신뢰 범위에 포함된다.
+사내 처리기를 수정할 수 있으면 [SecretResolver](../examples/spring-secrets/src/main/java/local/secrets/SecretResolver.java)로 조회 호출만 감싸는 방식을 우선한다. 기본값은 기존 Spring 조회다. 로컬에서 Keychain을 명시적으로 선택하면 공급자만 호출하고 Spring에 값을 등록하지 않는다. 실패 시 기존 토큰을 대신 사용하지 않는다. 기존 처리기를 수정할 수 없는 경우에만 임시 PropertySource를 별도로 검토한다. 로컬 프로필이나 모듈 로드 자체는 호출자 인증이 아니다. 허용된 앱 인스턴스를 구별할 수 있어야 하며, 토큰을 받는 JVM 내부 코드는 신뢰 범위에 포함된다.
 
 ### TCP 전달
 

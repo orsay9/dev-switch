@@ -1,0 +1,71 @@
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'org.springframework.boot:spring-boot-gradle-plugin:3.5.9' }
+}
+apply plugin: 'java-library'
+
+repositories { mavenCentral() }
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+sourceSets { probe }
+dependencies {
+    probeImplementation sourceSets.main.output
+    compileOnly 'org.springframework:spring-core:5.0.13.RELEASE'
+    probeImplementation 'org.springframework.boot:spring-boot:3.5.9'
+    probeRuntimeOnly 'org.yaml:snakeyaml:2.4'
+}
+
+// Only the fixture uses Spring Boot. Never package its mock provider in the library.
+tasks.register('bootRun', org.springframework.boot.gradle.tasks.run.BootRun) {
+    classpath = sourceSets.probe.runtimeClasspath
+    mainClass = 'example.Probe'
+}
+tasks.named('check') { dependsOn 'bootRun' }
+
+// Direct application JVM, without BootRun or its launch configuration.
+tasks.register('directRun', JavaExec) {
+    classpath = sourceSets.probe.runtimeClasspath
+    mainClass = 'example.Probe'
+}
+
+// Compile once against the Spring 5 baseline. Run the same JAR in each application JVM.
+tasks.named('compileJava', JavaCompile) { options.release = 8 }
+def matrix = [
+    boot20: ['2.0.9.RELEASE', 8, '1.19'],
+    boot27: ['2.7.18', 8, '1.33'],
+    boot30: ['3.0.13', 17, '1.33'],
+    boot35: ['3.5.9', 21, '2.4'],
+    boot40: ['4.0.11', 25, '2.5']
+]
+def compatibility = tasks.register('compatibility') { group = 'verification' }
+matrix.each { id, spec ->
+    def (boot, jdk, yaml) = spec
+    def adapter = id == 'boot40' ? 'modern' : 'classic'
+    def fixture = sourceSets.create(id) {
+        java.srcDirs = ['src/compat/java', "src/${adapter}/java"]
+        resources.srcDirs = ['src/compat/resources', "src/${adapter}/resources"]
+    }
+    dependencies.add(fixture.implementationConfigurationName, files(tasks.named('jar')))
+    dependencies.add(fixture.implementationConfigurationName, "org.springframework.boot:spring-boot:${boot}")
+    dependencies.add(fixture.runtimeOnlyConfigurationName, "org.yaml:snakeyaml:${yaml}")
+    tasks.named(fixture.compileJavaTaskName, JavaCompile) {
+        options.release = jdk == 8 ? 8 : 17
+    }
+    def runProbe = tasks.register(id, JavaExec) {
+        group = 'verification'
+        classpath = fixture.runtimeClasspath
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(jdk) }
+        mainClass = 'example.CompatibilityProbe'
+    }
+    compatibility.configure { dependsOn runProbe }
+}
+
+tasks.register('reviewZip', Zip) {
+    group = 'distribution'
+    archiveFileName = 'spring-secret-example.zip'
+    filesMatching('gradlew') { permissions { unix('rwxr-xr-x') } }
+    from(projectDir) {
+        include 'README.md', 'settings.gradle', 'build.gradle', 'src/**',
+                'gradle/wrapper/**', 'gradlew', 'gradlew.bat'
+    }
+    from(tasks.named('jar')) { into 'libs' }
+}
