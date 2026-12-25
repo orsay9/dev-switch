@@ -56,7 +56,7 @@ APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app --features smoke -
 ./src-tauri/target/release/bundle/macos/DevSwitchSmoke.app/Contents/MacOS/devswitch
 ```
 
-로그인한 macOS 데스크톱에서 실행한다. [smoke 테스트](../src-tauri/src/smoke.rs)는 임시 홈과 모의 저장소를 사용하고 앱 자체에 합성 클릭을 보낸다. 창 전환, 네 종류의 세트 관리, 순서 저장, 종료와 재시작 후 복원을 검사한다. 실제 관리자 인증이나 IDE에서의 전달을 검증하지는 않는다.
+로그인한 macOS 데스크톱에서 실행한다. [smoke 테스트](../src-tauri/src/smoke.rs)는 임시 홈과 모의 저장소를 사용하고 앱 자체에 합성 클릭을 보낸다. 창 전환, 네 종류의 세트 관리, 순서 저장, 종료와 재시작 후 복원을 검사한다. 모의 인증을 대기시킨 동안 두 창에서 16회씩 조회하고 로컬 TCP 중계로 4회 왕복한다. 2초의 읽기 제한과 전체 응답 4초를 기준으로 종료 요청 거부, 인증 취소 후 대기 중인 변경 완료도 확인한다. 실제 관리자 인증이나 IDE에서의 전달을 검증하지는 않는다.
 
 일반 릴리스는 `npm run build:mac`으로 다시 빌드한다. 이 명령은 로컬 ad-hoc 서명을 적용하고 `codesign --verify --deep --strict`로 번들을 검사한다. 빌드 결과물은 [설치 안내](../README.md#설치와-실행)를 참고한다.
 

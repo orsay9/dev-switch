@@ -256,16 +256,19 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             wait(&editor, "document.querySelector('.selected').innerText.includes('저장 전용') && !document.querySelector('.testing button')");
             wait(&editor, "Array.from(document.querySelectorAll('.proxy input'),e=>e.value).join('|')==='db.example.test|3306|2001:db8::10|13306' && document.querySelector('.set-help').innerText.includes('모든 앱')");
             wait(&panel, "document.querySelector('.summary.proxy .name')?.textContent==='VIP' && document.querySelector('.summary.proxy .state').textContent==='저장됨 · 미적용' && !document.querySelector('.summary button') && !document.body.innerText.includes('db.example.test') && document.querySelector('#count').textContent==='0개 켜짐'");
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let target_port = server.local_addr().unwrap().port();
             let port = std::net::TcpListener::bind("127.0.0.1:0")
                 .unwrap()
                 .local_addr()
                 .unwrap()
                 .port();
-            eval(&editor,&format!("document.querySelector('.proxy input').value='192.0.2.1';document.querySelectorAll('.proxy input')[1].value='{port}';true"));
+            eval(&editor,&format!("document.querySelector('.proxy input').value='192.0.2.1';document.querySelectorAll('.proxy input')[1].value='{port}';document.querySelectorAll('.proxy input')[2].value='127.0.0.1';document.querySelectorAll('.proxy input')[3].value='{target_port}';true"));
             click(&editor, ".primary");
             wait(&panel, "document.querySelectorAll('.toggle').length===3 && !document.body.innerText.includes('다른 포트')");
             click(&panel, ".toggle[aria-label=VIP]");
             wait(&panel, "document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='true'");
+            check_authorization_wait(&dir.join("session"), &editor, &panel, server, port);
             click(&panel, "#off");
             wait(&panel, "document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='false' && !document.querySelector('.toggle[aria-label=VIP]').disabled");
             println!("PASS: Transparent Proxy switch and restore (mock alias)");
@@ -523,4 +526,77 @@ fn tray_click(panel: &WebviewWindow, open: bool) {
         "PASS: tray click open={open}, panel {:?}",
         panel.outer_position().unwrap()
     );
+}
+
+pub fn mock_authorization(dir: &std::path::Path) -> crate::config::Result<()> {
+    let hold = dir.join("hold-auth");
+    if !hold.is_file() {
+        return Ok(());
+    }
+    std::fs::write(dir.join("auth-started"), "").unwrap();
+    let start = Instant::now();
+    while hold.is_file() && start.elapsed() < Duration::from_secs(6) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    Err("인증 취소".into())
+}
+
+fn check_authorization_wait(
+    dir: &std::path::Path,
+    editor: &WebviewWindow,
+    panel: &WebviewWindow,
+    server: std::net::TcpListener,
+    port: u16,
+) {
+    use std::io::{Read, Write};
+    let before = std::fs::read(dir.join("mock-hosts")).unwrap();
+    let hold = dir.join("hold-auth");
+    std::fs::write(&hold, "").unwrap();
+    click(panel, ".toggle[aria-label=\"Local API\"]");
+    let start = Instant::now();
+    while !dir.join("auth-started").is_file() {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "mock authorization not reached"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let echo = thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        let mut data = [0; 1];
+        for _ in 0..4 {
+            conn.read_exact(&mut data).unwrap();
+            conn.write_all(&data).unwrap();
+        }
+    });
+    let start = Instant::now();
+    for window in [editor, panel] {
+        window.eval(r#"window.authProbes = 0; for(let i=0;i<16;i++) window.__TAURI_INTERNALS__.invoke("snapshot").catch(e=>{if(e==="SESSION_BUSY")window.authProbes++})"#).unwrap();
+    }
+    editor.eval(r#"window.queued = false; window.__TAURI_INTERNALS__.invoke("change",{request:{action:"zsh",target:false}}).then(()=>window.queued=true)"#).unwrap();
+    let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    for i in 0..4 {
+        client.write_all(&[i]).unwrap();
+        let mut data = [0; 1];
+        client.read_exact(&mut data).unwrap();
+        assert_eq!(data, [i]);
+    }
+    echo.join().unwrap();
+    let tcp = start.elapsed();
+    for window in [editor, panel] {
+        wait(window, "window.authProbes===16");
+    }
+    let probes = start.elapsed();
+    assert_eq!(eval(editor, "window.queued"), "false");
+    panel.eval(r#"window.__TAURI_INTERNALS__.invoke("quit").catch(e=>window.quitBusy=String(e).includes("진행 중"))"#).unwrap();
+    wait(panel, "window.quitBusy===true");
+    assert!(start.elapsed() < Duration::from_secs(4));
+    std::fs::remove_file(hold).unwrap();
+    wait(editor, "window.queued===true");
+    wait(panel, "!document.querySelector('main').inert && document.querySelector('output').textContent.includes('변경 실패')");
+    assert_eq!(std::fs::read(dir.join("mock-hosts")).unwrap(), before);
+    println!("PASS: mock auth, 4 TCP round trips {tcp:?}, 32 snapshot replies in two windows {probes:?}, busy quit, cancellation and queued change");
 }
