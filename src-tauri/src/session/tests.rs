@@ -35,6 +35,12 @@ impl Environment for Fake {
     }
 }
 
+impl Session<Fake> {
+    fn rows(&self) -> Result<Vec<serde_json::Value>> {
+        Ok(self.snapshot(&self.path)?.rows)
+    }
+}
+
 fn set(id: &str, items: &[(&str, &str)]) -> Set {
     Set {
         id: id.into(),
@@ -387,6 +393,132 @@ fn mac_new_zsh() {
     check(Some(""), Some(DEV));
     s.disable_all().unwrap();
     check(Some(DEV), Some(""));
+}
+
+#[test]
+fn hosts_manual_conflict_does_not_lock_unrelated_sets() {
+    let (dir, mut s) = fixture();
+    let host = |id: &str, addr: &str| Set {
+        id: id.into(),
+        name: id.into(),
+        data: Data::Hosts {
+            content: format!("{addr} {id}.example.test"),
+        },
+    };
+    for id in ["a", "b", "c"] {
+        s.edit("".into(), Some(host(id, "127.0.0.1"))).unwrap();
+    }
+    s.switch("a", true).unwrap();
+    s.switch("c", true).unwrap();
+    let file = dir.path().join("mock-hosts");
+    let original = fs::read_to_string(&file).unwrap();
+    let external = format!("::1 alias A.example.TEST.\n{original}");
+    fs::write(&file, &external).unwrap();
+    let record = dir.path().join("hosts-state.json");
+    let saved = fs::read(&record).unwrap();
+
+    assert!(s.edit("a".into(), None).is_err());
+    s.edit("b".into(), Some(host("b", "127.0.0.2"))).unwrap();
+    let rows = s.rows().unwrap();
+    assert_eq!(rows[1]["attention"], true);
+    assert!(rows[1]["message"]
+        .as_str()
+        .unwrap()
+        .contains("a.example.test"));
+    assert_eq!(rows[1]["editLocked"], true);
+    assert_eq!(rows[2]["attention"], false);
+    assert_eq!(rows[2]["editLocked"], false);
+    assert_eq!(rows[3]["attention"], false);
+    assert_eq!(rows[3]["editLocked"], true);
+    s.edit("b".into(), None).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), external);
+    assert_eq!(fs::read(&record).unwrap(), saved);
+    s.switch("a", false).unwrap();
+    s.disable_all().unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "::1 alias A.example.TEST.\n127.0.0.1 localhost"
+    );
+}
+
+#[test]
+fn hosts_missing_record_protects_the_last_set_across_restart() {
+    let (dir, mut s) = fixture();
+    let mut host = set("host", &[]);
+    host.data = Data::Hosts {
+        content: "127.0.0.1 api.example.test".into(),
+    };
+    s.edit("".into(), Some(host.clone())).unwrap();
+    s.switch("host", true).unwrap();
+    let file = dir.path().join("mock-hosts");
+    let original = fs::read(&file).unwrap();
+    let record = dir.path().join("hosts-state.json");
+    fs::remove_file(&record).unwrap();
+
+    host.name = "renamed".into();
+    s.edit("host".into(), Some(host.clone())).unwrap();
+    let config = dir.path().join("config.json");
+    let saved = fs::read(&config).unwrap();
+    host.data = Data::Hosts {
+        content: "127.0.0.2 api.example.test".into(),
+    };
+    assert!(s.edit("host".into(), Some(host)).is_err());
+    assert!(s.edit("host".into(), None).is_err());
+    assert_eq!(fs::read(&config).unwrap(), saved);
+    drop(s);
+
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    let snapshot = s.snapshot(dir.path()).unwrap();
+    assert_eq!(snapshot.rows[1]["attention"], true);
+    assert_eq!(snapshot.rows[1]["editLocked"], true);
+    assert!(snapshot.hosts_error.is_none());
+    assert!(s.edit("host".into(), None).is_err());
+    assert_eq!(fs::read(&config).unwrap(), saved);
+    s.switch("dev", true).unwrap();
+    assert!(s.disable_all().unwrap_err().contains("Hosts"));
+    assert!(s.env.values.borrow().is_empty());
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert!(!record.exists());
+}
+
+#[test]
+fn hosts_without_sets_still_checks_the_file_on_disable_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    let file = dir.path().join("mock-hosts");
+    let record = dir.path().join("hosts-state.json");
+    let clean = fs::read(&file).unwrap();
+    let snapshot = s.snapshot(dir.path()).unwrap();
+    assert!(snapshot.rows.is_empty());
+    assert!(snapshot.hosts_error.is_none());
+    s.disable_all().unwrap();
+    assert_eq!(fs::read(&file).unwrap(), clean);
+    assert!(!record.exists());
+    drop(s);
+
+    let original =
+        b"127.0.0.1 localhost\n# BEGIN DEVSWITCH\n::1 api.example.test\n# END DEVSWITCH\n";
+    fs::write(&file, original).unwrap();
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    let snapshot = s.snapshot(dir.path()).unwrap();
+    assert!(snapshot.rows.is_empty());
+    let warning = snapshot.hosts_error.unwrap();
+    assert!(warning.contains("소유 기록"));
+    assert_eq!(s.disable_all().unwrap_err(), warning);
+    s.edit("".into(), Some(set("dev", &[("A", "dev")])))
+        .unwrap();
+    s.switch("dev", true).unwrap();
+    assert_eq!(s.disable_all().unwrap_err(), warning);
+    assert!(s.env.values.borrow().is_empty());
+    assert_eq!(
+        s.snapshot(dir.path()).unwrap().hosts_error.unwrap(),
+        warning
+    );
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert!(!record.exists());
+    fs::write(&file, clean).unwrap();
+    assert!(s.snapshot(dir.path()).unwrap().hosts_error.is_none());
+    s.disable_all().unwrap();
 }
 
 #[test]

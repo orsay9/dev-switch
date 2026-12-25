@@ -24,15 +24,12 @@ struct Workspace {
 type Shared = Mutex<Result<Workspace>>;
 
 #[tauri::command]
-async fn snapshot(state: State<'_, Shared>) -> Result<serde_json::Value> {
+async fn snapshot(state: State<'_, Shared>) -> Result<session::Snapshot> {
     let guard = state
         .lock()
         .map_err(|_| "상태 오류 · 앱을 다시 시작하세요.")?;
     let ws = guard.as_ref().map_err(Clone::clone)?;
-    let state = ws.session.zsh_status(&ws.home);
-    Ok(
-        serde_json::json!({"rows":ws.session.rows()?,"zsh":state.as_ref().ok(),"zshError":state.as_ref().err()}),
-    )
+    ws.session.snapshot(&ws.home)
 }
 
 #[derive(serde::Deserialize)]

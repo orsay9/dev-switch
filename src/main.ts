@@ -20,6 +20,7 @@ type Row = {
   kind: Data["kind"];
   data: Data | null;
   enabled: boolean;
+  editLocked?: boolean;
   switchable?: boolean;
   attention: boolean;
   message: string | null;
@@ -29,7 +30,8 @@ const root = document.querySelector("main")!;
 root.className = manager ? "manager" : "panel";
 const heading =
   '<header><i class="brand"></i><b>DevSwitch</b></header>';
-const meta = '<div class="nav-meta"><span>세트</span><span id="count"></span></div>';
+const meta = '<div class="nav-meta"><span>세트</span><span id="count"></span></div>' +
+  '<p id="hosts-error" class="warning" role="alert" hidden></p>';
 root.innerHTML = manager
   ? "<aside>" +
     heading +
@@ -38,10 +40,12 @@ root.innerHTML = manager
     '<nav></nav><output></output><footer><button id="manage">설정 관리</button><button id="off">모두 끄기</button><button id="quit">종료</button></footer>';
 
 const nav = document.querySelector("nav")!;
+const hostsWarning = document.querySelector<HTMLElement>("#hosts-error")!;
 const output = document.querySelector("output")!;
 const article = document.querySelector("article");
 const kinds = { hosts: "Hosts", environment: "Environment", proxy: "Proxy" };
 let rows: Row[] = [];
+let hostsError: string | null = null;
 let selected: string | undefined;
 let busy = false;
 let generation = 0;
@@ -150,11 +154,15 @@ async function refresh() {
   try {
     const fresh = await invoke<{
       rows: Row[];
+      hostsError: string | null;
       zsh?: "off" | "legacy" | "verified";
       zshError?: string;
     }>("snapshot");
     if (seq !== generation) return;
     rows = fresh.rows;
+    hostsError = fresh.hostsError;
+    hostsWarning.textContent = hostsError;
+    hostsWarning.hidden = !hostsError;
     legacyLink = fresh.zsh === "legacy";
     linked = legacyLink || fresh.zsh === "verified";
     linkError = fresh.zshError ?? "";
@@ -319,12 +327,15 @@ function renderDashboard() {
       article.querySelector<HTMLButtonElement>("button[aria-pressed=true]")?.focus();
     }, key);
     stat.setAttribute("aria-pressed", String(filter === key));
-    stat.append(element("span", name), element("strong", String(groups[key].length)));
+    const count = groups[key].length + (key === "issues" && hostsError ? 1 : 0);
+    stat.append(element("span", name), element("strong", String(count)));
     stats.append(stat);
   }
   const list = element("div", "", "set-list");
   const heading = element("div", "", "list-heading");
-  heading.append(element("h2", { all: "모든 세트", active: "켜진 세트", issues: "확인할 세트" }[filter]));
+  heading.append(element("h2", { all: "모든 세트", active: "켜진 세트", issues: "확인할 항목" }[filter]));
+  if (filter === "issues" && hostsError)
+    list.append(element("p", hostsError, "hosts-issue warning"));
   const tools = element("div", "", "list-tools");
   heading.append(tools);
   if (filter === "all" && rows.length > 1)
@@ -356,7 +367,7 @@ function renderDashboard() {
   }
   if (!list.children.length) {
     const empty = element("div", "", "empty");
-    empty.append(element("h2", { all: "첫 세트를 만들어 보세요", active: "켜진 세트가 없습니다", issues: "확인할 세트가 없습니다" }[filter]));
+    empty.append(element("h2", { all: "첫 세트를 만들어 보세요", active: "켜진 세트가 없습니다", issues: "확인할 항목이 없습니다" }[filter]));
     if (filter === "all")
       empty.append(element("p", "오른쪽 위 ‘새 세트’에서 시작하세요."));
     list.append(empty);
@@ -607,8 +618,9 @@ function renderEditor() {
     article.append(title, help, element("div", "", "testing"), fields, actions);
   }
   if (!row?.data) return;
-  article.querySelector("fieldset")!.disabled = row.enabled;
-  article.querySelector<HTMLButtonElement>(".danger")!.disabled = row.enabled;
+  const protectedSet = row.editLocked ?? row.enabled;
+  article.querySelector("fieldset")!.disabled = protectedSet;
+  article.querySelector<HTMLButtonElement>(".danger")!.disabled = protectedSet;
   const title = article.querySelector(".title")!;
   title.querySelector(".toggle")?.remove();
   if (!readOnly(row) && !row.attention) title.append(toggleFor(row));
