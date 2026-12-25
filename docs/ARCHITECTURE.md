@@ -10,7 +10,7 @@
 | 화면 | TypeScript + HTML/CSS + Vite, 기본 스타일과 입력 요소 | 두 창의 목록과 편집에 집중한다. Mantine과 CodeMirror는 기본 편집기의 한계를 확인한 후 선택한다. |
 | 설정 | 로컬 JSON, serde/serde_json, tempfile | 샘플을 그대로 읽어 테스트할 수 있다. 별도 서버나 DB가 필요하지 않다. |
 | OS 연동 | 모의 구현부터 시작, 이후 기능별로 연결 | hosts 파일, 사용자 세션, Keychain을 독립적으로 검증한다. |
-| 추가 후보 | keyring 또는 Apple Security 프레임워크, Tokio | 실제 자격 증명 저장과 TCP 전달을 채택할 때 각각 결정한다. |
+| 네이티브 연동 | Apple Security 프레임워크 | Keychain 관리에 사용한다. |
 
 M1은 React, Positioner, 직접적인 Tokio 의존성 없이 시작한다. 설정 변경은 복제본 검증과 같은 디렉터리의 임시 파일 교체에 성공한 뒤 메모리에 반영한다.
 
@@ -135,9 +135,13 @@ M4에서 [Rust 세션](../src-tauri/src/session/secrets.rs)은 저장된 비밀�
 
 허용 범위는 실행 애플리케이션과 개별 비밀키의 조합이다. 한 저장소에서 독립 실행되는 두 Spring 서비스는 별도 승인 대상이다. 실행 도구는 신뢰 대상이 아니다. 앱 이름·프로젝트 경로는 표시용이며, 설정 파일의 허용 목록만으로 권한을 부여하지 않는다. 저장한 신뢰 관계, 현재 세트의 사용자 인증, 요청한 프로세스의 신원 확인을 구분한다. 재실행한 앱의 신원 검증 방식과 신뢰 기록의 저장·보호 방식은 아직 미정이다.
 
-### TCP 전달
+### Transparent Proxy
 
-명칭은 로컬 수신 주소와 대상 주소로 구분한다. 일반 TCP 중계는 커널의 IP 라우팅과 별개다. 로컬 포트 간 전달 성공만으로 숫자 IP가 고정된 앱까지 지원한다고 판단할 수 없다. 주소를 로컬로 취급하면 대상 포트 외의 다른 통신에도 영향을 줄 수 있다. 실제 네트워크에 대한 규칙은 초기 샘플에 포함하지 않는다.
+같은 VIP의 다른 포트에 영향이 허용되므로 PF·Network Extension을 사용하지 않는다. [전환 관리자](../src-tauri/src/proxy.rs)가 숫자 IPv4와 원본 포트 1024 이상을 검증한다. 한 VIP를 두 번 쓰거나 중계 대상을 다른 활성 VIP로 보내지 않는다. 도메인을 IP로 자동 확대하지 않고, 프로그램 한정 초안도 저장만 한다.
+
+[전용 보조 프로세스](../src-tauri/src/proxy/alias.pl)는 Hosts의 IPC 시작 코드만 공유하며 권한은 분리한다. 고정된 [ifconfig 작업](../src-tauri/src/proxy/ifconfig.pl)으로 lo0에 없는 주소만 /32로 추가한다. 추가 직전 모든 인터페이스를 검사하고 자신이 추가한 별칭만 회수한다. 첫 인증 이후에는 연결을 재사용한다. IPC 종료 시 회수를 시도하며, 프로세스가 함께 종료되거나 주소가 외부 변경되면 회수가 보장되지 않는다. 기록 파일은 미해결 상태를 탐지하기 위한 것이며 삭제 권한의 근거가 아니다. 외부에서 동일 주소·마스크를 검사 사이에 제거 후 다시 추가하면 구별할 수 없다.
+
+일반 권한의 Tokio 작업은 lo0와 지정 VIP·포트에만 바인딩한다. 수신 실패 시 추가를 되돌린다. Tauri 런타임에서 [양방향 중계](https://docs.rs/tokio/latest/tokio/io/fn.copy_bidirectional.html)를 연결별로 수행하며 TLS를 해독하지 않는다. OFF는 수신 작업을 중단하고 기존 연결은 자연 종료를 허용한다. 켜짐은 VIP와 수신 작업 상태이며 대상 DB의 가용성을 의미하지 않는다.
 
 ## 6. 구현 전에 확인할 원문
 
@@ -147,6 +151,5 @@ M4에서 [Rust 세션](../src-tauri/src/session/secrets.rs)은 저장된 비밀�
 | 화면 권한과 Rust 연결 | [Tauri Capabilities](https://v2.tauri.app/security/capabilities/) · [Calling Rust](https://v2.tauri.app/develop/calling-rust/) |
 | 셸과 환경 상속 | [Apple Terminal 사용 설명서](https://support.apple.com/guide/terminal/use-environment-variables-apd382cc5fa-4f58-4449-b20a-41c53c006f8f/mac) · [zsh 시작 파일](https://zsh.sourceforge.io/Doc/Release/Files.html) · [zsh 훅](https://zsh.sourceforge.io/Doc/Release/Functions.html) · 대상 Mac의 `man launchctl` |
 | 시스템 설정과 인증 정보 | [Apple hosts 편집 안내](https://support.apple.com/ko-kr/108403) · [SMAppService](https://developer.apple.com/documentation/servicemanagement/smappservice) · [Keychain Services](https://developer.apple.com/documentation/security/keychain-services) |
-| TCP 데이터 전달 | [Tokio copy_bidirectional](https://docs.rs/tokio/latest/tokio/io/fn.copy_bidirectional.html) |
 
 공식 문서는 제공되는 기능을 확인하는 자료다. 해당 Mac의 보안 정책과 앱 실행 경로에서 실제로 관찰한 결과는 검증 기록에 따로 남긴다.

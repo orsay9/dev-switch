@@ -11,6 +11,7 @@ function locked(row: Row) {
     row.data.variables.some(v => v.source === "keychain"));
 }
 type Data =
+  | { kind: "proxy"; allPrograms: boolean; program: string; vip: string; port: number; target: string }
   | { kind: "hosts"; content: string }
   | { kind: "environment"; variables: Variable[] };
 type Row = {
@@ -19,6 +20,7 @@ type Row = {
   kind: Data["kind"];
   data: Data | null;
   enabled: boolean;
+  switchable?: boolean;
   attention: boolean;
   message: string | null;
 };
@@ -37,7 +39,7 @@ root.innerHTML = manager
 const nav = document.querySelector("nav")!;
 const output = document.querySelector("output")!;
 const article = document.querySelector("article");
-const kinds = { hosts: "Hosts", environment: "환경변수" };
+const kinds = { hosts: "Hosts", environment: "환경변수", proxy: "Transparent Proxy" };
 let rows: Row[] = [];
 let selected: string | undefined;
 let busy = false;
@@ -65,21 +67,30 @@ function button(text: string, click: () => void, className = "") {
   return el;
 }
 function status(row: Row) {
-  return locked(row)
-    ? "관리 전용"
-    : row.attention
-      ? "확인 필요"
-      : row.enabled
-        ? "켜짐"
-        : "꺼짐";
+  if (live && row.kind === "proxy" && !row.switchable)
+    return { label: manager ? "저장 전용" : "저장됨 · 미적용" };
+  if (!manager && row.data?.kind === "environment") {
+    const keys = row.data.variables.filter(v => v.source === "keychain");
+    if (keys.length) {
+      if (keys.some(v => v.state === "unknown"))
+        return { label: "조회 불가 · 확인 필요", tone: "warning" };
+      if (keys.some(v => v.state === "missing"))
+        return { label: "항목 누락 · 확인 필요", tone: "warning" };
+      const count = keys.filter(v => v.state === "registered").length;
+      return { label: keys.length > 1 ? `등록 ${count}/${keys.length}` : count ? "등록됨" : "미등록" };
+    }
+  }
+  if (locked(row)) return { label: "관리 전용" };
+  if (row.attention) return { label: "확인 필요", tone: "warning" };
+  return row.enabled ? { label: "켜짐", tone: "on" } : { label: "꺼짐" };
 }
 function render() {
   const banner = document.querySelector(".demo")!;
   banner.classList.toggle("live", live);
   banner.textContent = live
     ? linked
-      ? "Mac 세션 · 새 zsh 탭 연동 · 종료 후 유지"
-      : "Mac 세션 · Hosts는 시스템 전체 · 종료 후 유지"
+      ? "Mac 세션 · 새 zsh 탭 연동 · 프록시만 종료 시 해제"
+      : "Mac 세션 · Hosts는 시스템 전체 · 프록시만 종료 시 해제"
     : "데모 · Mac 설정은 바뀌지 않음";
   if (manager) {
     const mode = document.querySelector<HTMLButtonElement>("#mode")!;
@@ -96,26 +107,27 @@ function render() {
   document.querySelector("#count")!.textContent =
     rows.filter((r) => r.enabled && !r.attention).length + "개 켜짐";
   nav.replaceChildren();
-  for (const kind of ["hosts", "environment", "keychain"] as const) {
-    if (!manager && kind === "keychain") continue;
+  for (const kind of ["hosts", "environment", "proxy", "keychain"] as const) {
+
     const group = rows.filter(r => (locked(r) ? "keychain" : r.kind) === kind);
     if (!group.length) continue;
     nav.append(element("h3", kind === "keychain" ? "Keychain" : kinds[kind]));
     for (const row of group) {
+      const readOnly = kind === "keychain" || (live && kind === "proxy" && !row.switchable);
       const block = element("div", "", "block");
       const line = element("div", "", "line");
       const name = element("span", row.name, "name");
       name.title = row.name;
-      const info = element(
-        "small",
-        status(row),
-        row.attention ? "warning" : row.enabled ? "on" : "",
-      );
+      const { label, tone } = status(row);
+      const info = element("small", label, tone);
       if (manager) {
         const pick = button("", () => select(row.id), "pick");
         pick.append(name, info);
         pick.classList.toggle("selected", selected === row.id);
         line.append(pick);
+      } else if (readOnly) {
+        block.classList.add("summary", kind);
+        line.append(name, info);
       } else {
         line.append(name, info);
         const toggle = button("", () => switchSet(row), "toggle");
@@ -125,18 +137,14 @@ function render() {
           "aria-checked",
           String(row.enabled && !row.attention),
         );
-        toggle.disabled = locked(row) || row.attention;
+        toggle.disabled = row.attention;
         line.append(toggle);
       }
       block.append(line);
-      if (!manager && (!row.data || row.message)) {
-        block.append(
-          element(
-            "p",
-            row.message || "인증 정보 전달은 데모에서 지원하지 않습니다.",
-            row.message ? "warning" : "",
-          ),
-        );
+      if (!manager && live && row.kind === "proxy" && row.switchable)
+        block.append(element("p", "이 VIP의 다른 포트도 영향 · 종료 시 해제"));
+      if (!manager && !readOnly && row.message) {
+        block.append(element("p", row.message, "warning"));
       }
       nav.append(block);
     }
@@ -291,6 +299,22 @@ function renderEditor() {
     hosts.setAttribute("aria-label", "Hosts 원문");
     hosts.spellcheck = false;
     hosts.value = row?.data?.kind === "hosts" ? row.data.content : "";
+    const proxy = row?.data?.kind === "proxy" ? row.data : undefined;
+    const vip = input("VIP 또는 도메인", proxy?.vip ?? "");
+    const originalPort = input("원본 포트", proxy ? String(proxy.port) : "");
+    // Rust serializes SocketAddr as IPv4:port or [IPv6]:port.
+    const target = proxy?.target ?? "";
+    const separator = target.lastIndexOf(":");
+    const physical = input("물리 IP", target.slice(0, separator).replace(/^\[|\]$/g, ""));
+    const targetPort = input("대상 포트", target.slice(separator + 1));
+    function endpoint(address: HTMLInputElement, port: HTMLInputElement) {
+      const pair = element("div", "", "pair proxy");
+      port.inputMode = "numeric";
+      pair.append(address, element("span", ":"), port);
+      return pair;
+    }
+    const source = endpoint(vip, originalPort);
+    const destination = endpoint(physical, targetPort);
     const vars = element("div", "", "vars");
     function addSecretTo(list: HTMLElement, v?: Extract<Variable, {source:"keychain"}>) {
       const pair = element("div", "", "pair secret");
@@ -367,6 +391,19 @@ function renderEditor() {
     else addVar();
     const keys = element("div", "", "vars");
     function showFields() {
+      if (kind.value === "proxy") {
+        fields.replaceChildren(
+          element("p", live ? "켜면 이 Mac에서 원본 VIP 전체가 로컬로 연결됩니다. 다른 포트는 원래 서버에 닿지 않을 수 있습니다. 종료 시 해제됩니다." : "데모 · 규칙 충돌만 확인하며 네트워크는 변경하지 않습니다.", "warning"),
+          element("h3", "원본 VIP 또는 도메인 · 포트"), source,
+          element("h3", "연결할 물리 IP · 포트"), destination,
+          element("p", "예: 192.0.2.1:3306 → 192.0.2.10:13306"),
+          element("p", "원본은 IPv4 VIP와 1024 이상 포트만 전환합니다. 도메인과 IPv6 원본은 저장만 가능합니다."),
+          element("p", proxy && !proxy.allPrograms
+            ? "이전 프로그램 한정 규칙입니다. 기존 제한은 유지됩니다. 전체 앱용 규칙은 새로 만드세요."
+            : "원본 주소와 포트가 일치하는 이 Mac의 모든 앱이 대상입니다."),
+        );
+        return;
+      }
       if (kind.value === "keychain") {
         // Keep unsaved plain inputs separate when switching the new-set type.
         const list = row ? vars : keys;
@@ -423,6 +460,13 @@ function renderEditor() {
         "저장",
         () => {
           const id = row?.id ?? crypto.randomUUID();
+          const ip = physical.value.trim();
+          if (kind.value === "proxy" && (!vip.value.trim() || !/^[\da-fA-F:.]+$/.test(ip) ||
+              [originalPort, targetPort].some(field => !/^\d{1,5}$/.test(field.value.trim()) ||
+                Number(field.value) < 1 || Number(field.value) > 65535))) {
+            output.textContent = "주소와 포트를 각각 입력하세요. 포트는 1~65535, IPv6는 대괄호 없이 입력하세요.";
+            return;
+          }
           const variables = Array.from(
             (kind.value === "keychain" && !row ? keys : vars).querySelectorAll(".pair"),
             (pair) => {
@@ -434,6 +478,12 @@ function renderEditor() {
           );
           const original = row?.data;
           const data =
+            kind.value === "proxy" ? {
+              allPrograms: proxy?.allPrograms ?? true,
+              program: proxy?.program ?? "",
+              vip: vip.value.trim(), port: Number(originalPort.value),
+              target: `${ip.includes(":") ? "[" + ip + "]" : ip}:${Number(targetPort.value)}`,
+            } :
             kind.value === "hosts"
               ? {
                   content:
@@ -476,6 +526,11 @@ function renderEditor() {
       row.message ? "warning" : "",
     ),
   );
+  if (live && row.kind === "proxy") {
+    if (row.switchable && (!row.attention || row.enabled))
+      testing.append(button(row.attention ? "해제 재시도" : row.enabled ? "끄기" : "켜기", () => switchSet(row)));
+    return;
+  }
   if (!row.attention && !locked(row))
     testing.append(button(row.enabled ? "끄기" : "켜기", () => switchSet(row)));
   if (live && row.attention && row.kind === "hosts" && row.enabled)
@@ -551,7 +606,7 @@ if (manager) {
     );
   document
     .querySelector("#quit")!
-    .addEventListener("click", () => invoke("quit"));
+    .addEventListener("click", () => invoke("quit").catch(e => { output.textContent = String(e); }));
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") void invoke("hide_panel");
   });

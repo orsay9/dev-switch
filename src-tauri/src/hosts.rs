@@ -11,7 +11,7 @@ use std::{
 
 #[cfg(test)]
 mod tests;
-mod writer;
+pub(crate) mod writer;
 pub use writer::Authorization;
 
 const BEGIN: &str = "# BEGIN DEVSWITCH\n";

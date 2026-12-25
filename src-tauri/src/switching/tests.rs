@@ -9,6 +9,95 @@ fn fixture() -> (tempfile::TempDir, Demo) {
 }
 
 #[test]
+fn proxy_ip_plan_routes_new_test_connections_only() {
+    use std::net::{TcpListener, TcpStream};
+    let (dir, mut demo) = fixture();
+    let original = TcpListener::bind("127.0.0.1:0").unwrap();
+    let alternate = TcpListener::bind("127.0.0.1:0").unwrap();
+    let unrelated = TcpListener::bind("127.0.0.1:0").unwrap();
+    let vip = original.local_addr().unwrap();
+    let physical = alternate.local_addr().unwrap();
+    let other = unrelated.local_addr().unwrap();
+    let rule = |id: &str, src: SocketAddr, target| Set {
+        id: id.into(),
+        name: id.into(),
+        data: Data::Proxy {
+            program: String::new(),
+            all_programs: true,
+            vip: src.ip().to_string(),
+            port: src.port(),
+            target,
+        },
+    };
+    demo.edit(String::new(), Some(rule("vip", vip, physical)))
+        .unwrap();
+    demo.edit(String::new(), Some(rule("back", physical, vip)))
+        .unwrap();
+    let mut demo = Demo::open(dir.path().join("config.json")).unwrap();
+    // Simulate the provider's choice before connect. No OS interception in this test.
+    let plan = |d: &Demo| {
+        let mut routes = BTreeMap::new();
+        for id in d.active.keys() {
+            add_ip_route(&mut routes, &d.find(id).unwrap().data).unwrap();
+        }
+        routes
+    };
+    let connect = |d: &Demo, addr: SocketAddr| {
+        let selected = plan(d).get(&addr).copied().unwrap_or(addr);
+        TcpStream::connect_timeout(&selected, std::time::Duration::from_secs(2)).unwrap()
+    };
+    let before = connect(&demo, vip);
+    assert_eq!(before.peer_addr().unwrap(), vip);
+    demo.switch("vip", true, Normal).unwrap();
+    assert!(demo.switch("back", true, Normal).is_err());
+    let during = connect(&demo, vip);
+    assert_eq!(during.peer_addr().unwrap(), physical);
+    assert_eq!(before.peer_addr().unwrap(), vip);
+    assert_eq!(connect(&demo, other).peer_addr().unwrap(), other);
+    assert!(!plan(&demo).contains_key(&SocketAddr::from(([192, 0, 2, 1], vip.port()))));
+    demo.switch("vip", false, Normal).unwrap();
+    assert_eq!(connect(&demo, vip).peer_addr().unwrap(), vip);
+    assert_eq!(during.peer_addr().unwrap(), physical);
+}
+
+#[test]
+fn proxy_scope_is_explicit_and_overlaps_in_both_directions() {
+    let (dir, mut demo) = fixture();
+    for (id, program, all, port) in [
+        ("a", "client.a", false, 3306),
+        ("b", "client.b", false, 3306),
+        ("all", "", true, 3306),
+        ("other", "", true, 3307),
+    ] {
+        let draft = Set {
+            id: id.into(),
+            name: id.into(),
+            data: Data::Proxy {
+                program: program.into(),
+                all_programs: all,
+                vip: "db.example.test".into(),
+                port,
+                target: "192.0.2.10:13306".parse().unwrap(),
+            },
+        };
+        demo.edit("".into(), Some(draft)).unwrap();
+    }
+    let mut d = Demo::open(dir.path().join("config.json")).unwrap();
+    let mut routes = BTreeMap::new();
+    for set in &d.config.sets {
+        add_ip_route(&mut routes, &set.data).unwrap();
+    }
+    assert!(routes.is_empty());
+    d.switch("a", true, Normal).unwrap();
+    d.switch("b", true, Normal).unwrap();
+    d.switch("other", true, Normal).unwrap();
+    assert!(d.switch("all", true, Normal).is_err());
+    d.disable_all().unwrap();
+    d.switch("all", true, Normal).unwrap();
+    assert!(d.switch("a", true, Normal).is_err());
+}
+
+#[test]
 fn independent_switches_conflicts_and_duplicate_requests() {
     let (_tmp, mut d) = fixture();
     d.switch("hosts-local", true, Normal).unwrap();

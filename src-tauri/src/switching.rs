@@ -1,5 +1,6 @@
 use crate::config::{Config, Data, Entries, Result, Set};
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Deserialize, Default)]
@@ -50,20 +51,23 @@ impl Demo {
         self.config
             .sets
             .iter()
-            .map(|set| Row {
-                id: &set.id,
-                name: &set.name,
-                kind: match set.data {
-                    Data::Hosts { .. } => "hosts",
-                    Data::Environment { .. } => "environment",
-                },
-                data: (!set.locked()).then_some(&set.data),
-                enabled: self.active.contains_key(&set.id),
-                attention: self
-                    .active
-                    .get(&set.id)
-                    .is_some_and(|a| a.written.iter().any(|(k, v)| self.values.get(k) != Some(v))),
-                message: self.errors.get(&set.id),
+            .filter_map(|set| {
+                Some(Row {
+                    id: &set.id,
+                    name: &set.name,
+                    kind: match set.data {
+                        Data::Proxy { .. } => "proxy",
+                        Data::RetiredTcp { .. } => return None,
+                        Data::Hosts { .. } => "hosts",
+                        Data::Environment { .. } => "environment",
+                    },
+                    data: (!set.locked()).then_some(&set.data),
+                    enabled: self.active.contains_key(&set.id),
+                    attention: self.active.get(&set.id).is_some_and(|a| {
+                        a.written.iter().any(|(k, v)| self.values.get(k) != Some(v))
+                    }),
+                    message: self.errors.get(&set.id),
+                })
             })
             .collect()
     }
@@ -154,8 +158,16 @@ impl Demo {
             };
         }
         let entries = self.find(id)?.entries()?;
+        let mut routes = BTreeMap::new();
+        for active in self.active.keys().map(String::as_str).chain([id]) {
+            add_ip_route(&mut routes, &self.find(active)?.data)?;
+        }
         for (other, applied) in &self.active {
-            if let Some(key) = entries.keys().find(|k| applied.written.contains_key(*k)) {
+            if let Some(key) = entries.keys().find(|k| {
+                applied.written.contains_key(*k)
+                    || k.starts_with("proxy:")
+                        && applied.written.keys().any(|other| proxy_overlap(k, other))
+            }) {
                 return Err(format!(
                     "{} 사용 중 · ‘{}’을 먼저 꺼주세요.",
                     label(key),
@@ -229,6 +241,46 @@ impl Demo {
         }
         Ok(())
     }
+}
+
+// Numeric, all-app rules only. Never guess a domain or widen an older scoped rule.
+pub(crate) fn add_ip_route(
+    routes: &mut BTreeMap<SocketAddr, SocketAddr>,
+    data: &Data,
+) -> Result<()> {
+    let Data::Proxy {
+        all_programs: true,
+        vip,
+        port,
+        target,
+        ..
+    } = data
+    else {
+        return Ok(());
+    };
+    let Ok(ip) = vip.parse::<std::net::IpAddr>() else {
+        return Ok(());
+    };
+    let source = SocketAddr::new(ip.to_canonical(), *port);
+    let destination = SocketAddr::new(target.ip().to_canonical(), target.port());
+    if source == destination
+        || routes.contains_key(&destination)
+        || routes.values().any(|dest| *dest == source)
+    {
+        return Err("다른 규칙의 대상으로 다시 연결하는 연쇄 전환은 지원하지 않습니다.".into());
+    }
+    if routes.contains_key(&source) {
+        return Err("같은 원본 IP와 포트를 쓰는 규칙을 먼저 꺼주세요.".into());
+    }
+    routes.insert(source, destination);
+    Ok(())
+}
+
+fn proxy_overlap(a: &str, b: &str) -> bool {
+    fn split(s: &str) -> Option<(&str, &str)> {
+        s.strip_prefix("proxy:")?.split_once(':')
+    }
+    matches!((split(a), split(b)), (Some((x, src)), Some((y, dst))) if src == dst && (x == "*" || y == "*"))
 }
 
 fn label(key: &str) -> &str {

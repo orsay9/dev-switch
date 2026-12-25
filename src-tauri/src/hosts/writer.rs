@@ -15,14 +15,14 @@ use std::{
 };
 
 const SCRIPT: &str = include_str!("replace.pl");
-const FAILED: &str = "Hosts 쓰기 실패 · 권한, 파일 변경 및 백업 상태를 확인하세요.";
+const FAILED: &str = "권한 작업 실패 · 시스템 상태를 확인하세요.";
 const DISCONNECTED: &str = "Hosts 인증 연결 종료 · 적용 상태를 확인하고 다시 시도하세요.";
 
 // Workspace가 마지막 참조를 보유한다. 창이나 모드를 바꿔도 인증은 유지된다.
 #[derive(Clone, Default)]
 pub struct Authorization(Arc<Mutex<Option<Helper>>>);
 
-struct Helper {
+pub(crate) struct Helper {
     socket: UnixStream,
     child: Child,
 }
@@ -73,14 +73,14 @@ fn connect(listener: &UnixListener, child: &mut Child) -> Result<UnixStream> {
                 .read_to_string(&mut output)
                 .map_err(|_| FAILED)?;
             return Err(if output.trim() == "cancel" {
-                "인증을 취소해 Hosts를 변경하지 않았습니다."
+                "관리자 인증을 취소했습니다."
             } else {
                 FAILED
             }
             .into());
         }
         if Instant::now() > deadline {
-            return Err("Hosts 인증 시간이 초과됐습니다.".into());
+            return Err("관리자 인증 시간이 초과됐습니다.".into());
         }
         match listener.accept() {
             Ok((mut socket, _)) if trusted(&socket) => {
@@ -134,6 +134,33 @@ impl Hosts {
             SCRIPT.to_owned(),
             " with administrator privileges with prompt \"DevSwitch: 앱 종료까지 시스템 Hosts 변경 허용\"",
         );
+        Helper::launch(&source, authorization)
+    }
+}
+
+impl Helper {
+    pub(crate) fn alias_helper() -> Result<Self> {
+        #[cfg(not(any(test, feature = "smoke")))]
+        let (commands, auth) = (include_str!("../proxy/ifconfig.pl"),
+            " with administrator privileges with prompt \"DevSwitch: 앱 종료까지 임시 VIP 추가·제거 허용 (lo0)\"");
+        #[cfg(any(test, feature = "smoke"))]
+        let (commands, auth) = (
+            "my %fake; sub present { $fake{$_[0]} // 0 } sub change { $fake{$_[0]}=$_[1]; }",
+            "",
+        );
+        let source = include_str!("../proxy/alias.pl").replace("# COMMANDS", commands);
+        Self::launch(&source, auth)
+    }
+
+    pub(crate) fn request(&self, line: &str) -> io::Result<u8> {
+        let mut socket = &self.socket;
+        socket.write_all(line.as_bytes())?;
+        let mut byte = [0];
+        socket.read_exact(&mut byte)?;
+        Ok(byte[0])
+    }
+
+    fn launch(source: &str, authorization: &str) -> Result<Self> {
         let dir = tempfile::Builder::new()
             .prefix("devswitch-")
             .rand_bytes(20)
@@ -183,7 +210,9 @@ end try"#,
             }
         }
     }
+}
 
+impl Hosts {
     pub(super) fn write(&self, before: &[u8], range: Range<usize>, block: &str) -> Result<()> {
         let mut slot = self.auth.0.lock().map_err(|_| DISCONNECTED)?;
         // 쓰기 전만 재연결한다. 결과가 불명확한 변경을 자동 재전송하지 않는다.

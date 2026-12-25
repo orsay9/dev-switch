@@ -29,6 +29,7 @@ pub struct Session<E> {
     journal: Journal,
     env: E,
     hosts: crate::hosts::Hosts,
+    proxies: crate::proxy::Manager,
     errors: BTreeMap<String, String>,
     _lock: File,
 }
@@ -93,7 +94,9 @@ impl<E: Environment> Session<E> {
         zsh::configure(&self.path, home, enable)
     }
     pub fn has_records(&self) -> bool {
-        !self.journal.is_empty() || !self.hosts.ids().is_ok_and(|ids| ids.is_empty())
+        !self.proxies.ids().is_empty()
+            || !self.journal.is_empty()
+            || !self.hosts.ids().is_ok_and(|ids| ids.is_empty())
     }
     pub fn open(path: PathBuf, env: E) -> Result<Self> {
         fs::create_dir_all(&path).map_err(|_| "Mac 설정 폴더를 만들 수 없습니다.")?;
@@ -145,6 +148,7 @@ impl<E: Environment> Session<E> {
         }
         Ok(Self {
             hosts: crate::hosts::Hosts::open(&path)?,
+            proxies: Default::default(),
             config,
             vault: secrets::Vault::default(),
             path,
@@ -174,6 +178,16 @@ impl<E: Environment> Session<E> {
             .ok_or_else(|| "세트를 다시 선택하세요.".into())
     }
 
+    pub fn stop_proxies(&mut self) -> Result<()> {
+        let mut result = Ok(());
+        for id in self.proxies.ids() {
+            if let Err(e) = self.proxies.stop(&self.path, &id) {
+                result = Err(e);
+            }
+        }
+        result
+    }
+
     pub fn edit(&mut self, id: String, mut draft: Option<Set>) -> Result<()> {
         let mut next = self.config.clone();
         let old = if id.is_empty() {
@@ -191,7 +205,11 @@ impl<E: Environment> Session<E> {
             next.sets.push(draft.ok_or("세트가 없습니다.")?);
         } else {
             let old = self.find(&id)?;
-            if (self.journal.contains_key(&id)
+            if matches!(old.data, Data::Proxy { .. }) {
+                self.proxies.recovered(&self.path, old)?;
+            }
+            if (self.proxies.contains(&id)
+                || self.journal.contains_key(&id)
                 || (matches!(old.data, Data::Hosts { .. }) && self.hosts.ids()?.contains(&id)))
                 && draft.as_ref().is_none_or(|s| s.data != old.data)
             {
@@ -237,6 +255,24 @@ impl<E: Environment> Session<E> {
             .then(|| self.hosts.status(&self.config));
         let recorded = self.hosts.ids().unwrap_or_default();
         for set in &self.config.sets {
+            if matches!(set.data, Data::Proxy { .. }) {
+                let enabled = self.proxies.contains(&set.id);
+                let issue = if enabled && !self.proxies.healthy(&set.id) {
+                    Some("VIP 변경 또는 중계 중단 · 해제를 재시도하세요.".to_owned())
+                } else {
+                    self.proxies.recovered(&self.path, set).err()
+                };
+                let unsupported = crate::proxy::Plan::new(set).err();
+                rows.push(serde_json::json!({
+                    "id":set.id,"name":set.name,"kind":"proxy","data":set.data,
+                    "enabled":enabled,"attention":issue.is_some(),"switchable":unsupported.is_none(),
+                    "message":issue.or(unsupported).or_else(||self.errors.get(&set.id).cloned())
+                }));
+                continue;
+            }
+            if matches!(set.data, Data::RetiredTcp { .. }) {
+                continue;
+            }
             if matches!(set.data, Data::Hosts { .. }) {
                 let (enabled, issue) = match status.as_ref().unwrap() {
                     Ok(ids) => (ids.contains(&set.id), None),
@@ -288,6 +324,19 @@ impl<E: Environment> Session<E> {
     }
 
     pub fn switch(&mut self, id: &str, target: bool) -> Result<()> {
+        if matches!(self.find(id)?.data, Data::Proxy { .. }) {
+            self.errors.remove(id);
+            if !target {
+                return self.proxies.stop(&self.path, id);
+            }
+            self.check_config()?;
+            let set = self.find(id)?.clone();
+            let result = self.proxies.start(&self.path, &set);
+            if let Err(reason) = &result {
+                self.errors.insert(id.into(), reason.clone());
+            }
+            return result;
+        }
         if self.find(id)?.locked() {
             return Err("Keychain 항목은 전환할 수 없습니다.".into());
         }
@@ -494,7 +543,7 @@ impl<E: Environment> Session<E> {
 
     pub fn disable_all(&mut self) -> Result<()> {
         let ids: Vec<_> = self.journal.keys().cloned().collect();
-        let mut failed = 0;
+        let mut failed = usize::from(self.stop_proxies().is_err());
         // 여러 Hosts 세트도 한 번의 인증으로 해제한다.
         if self
             .config

@@ -245,6 +245,9 @@ textarea {
     12px ui-monospace,
     monospace;
 }
+.pair.proxy input:last-child {
+  flex: 0 1 105px;
+}
 .actions {
   justify-content: flex-end;
 }

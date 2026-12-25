@@ -127,13 +127,39 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                     &editor,
                     "document.querySelector('output').innerText.includes('저장했습니다')",
                 );
-                wait(&panel, "document.querySelectorAll('.toggle').length===2 && !document.body.innerText.includes('Vault')");
+                wait(&panel, "document.querySelectorAll('.toggle').length===2 && document.querySelector('.summary.keychain .name')?.textContent==='Vault' && document.querySelector('.summary.keychain small').textContent==='등록됨' && !document.body.innerText.includes('API_TOKEN') && !document.querySelector('.summary button')");
                 click(&editor, ".unregister");
                 wait(
                     &editor,
                     "document.querySelector('.secret').innerText.includes('미등록') && !document.querySelector('.open-keychain')",
                 );
                 println!("PASS: Keychain add, replace, no switch and unregister (memory)");
+                wait(
+                    &panel,
+                    "document.querySelector('.summary.keychain small')?.textContent==='미등록'",
+                );
+                click(&editor, "#add");
+                wait(&editor, "!document.querySelector('option[value=tcp]')");
+                eval(&editor, "document.querySelector('.title input').value='VIP';document.querySelector('select').value='proxy';document.querySelector('select').dispatchEvent(new Event('change'));true");
+                wait(&editor,"!document.querySelector('fieldset select') && document.querySelectorAll('.proxy input').length===4");
+                eval(&editor,"['db.example.test','3306','2001:db8::10','13306'].forEach((v,i)=>document.querySelectorAll('.proxy input')[i].value=v);true");
+                click(&editor, ".primary");
+                wait(&editor, "document.querySelector('.selected').innerText.includes('저장 전용') && !document.querySelector('.testing button')");
+                wait(&editor, "Array.from(document.querySelectorAll('.proxy input'),e=>e.value).join('|')==='db.example.test|3306|2001:db8::10|13306' && document.querySelector('fieldset').innerText.includes('모든 앱')");
+                wait(&panel, "document.querySelector('.summary.proxy .name')?.textContent==='VIP' && document.querySelector('.summary.proxy small').textContent==='저장됨 · 미적용' && !document.querySelector('.summary button') && !document.body.innerText.includes('db.example.test') && document.querySelector('#count').textContent==='0개 켜짐'");
+                let port = std::net::TcpListener::bind("127.0.0.1:0")
+                    .unwrap()
+                    .local_addr()
+                    .unwrap()
+                    .port();
+                eval(&editor,&format!("document.querySelector('.proxy input').value='192.0.2.1';document.querySelectorAll('.proxy input')[1].value='{port}';true"));
+                click(&editor, ".primary");
+                wait(&panel, "document.querySelectorAll('.toggle').length===3 && document.body.innerText.includes('다른 포트')");
+                click(&panel, ".toggle[aria-label=VIP]");
+                wait(&panel, "document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='true'");
+                click(&panel, "#off");
+                wait(&panel, "document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='false' && !document.querySelector('.toggle[aria-label=VIP]').disabled");
+                println!("PASS: Transparent Proxy switch and restore (mock alias)");
                 return;
             }
             wait(&panel, "document.querySelectorAll('.toggle').length===3");

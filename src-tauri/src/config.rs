@@ -23,8 +23,26 @@ pub struct Set {
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Data {
-    Hosts { content: String },
-    Environment { variables: Vec<Variable> },
+    Proxy {
+        #[serde(default, rename = "allPrograms")]
+        all_programs: bool,
+        program: String,
+        vip: String,
+        port: u16,
+        target: std::net::SocketAddr,
+    },
+    // Preserve drafts from the experimental build when unrelated settings are saved.
+    #[serde(rename = "tcp")]
+    RetiredTcp {
+        port: u16,
+        target: std::net::SocketAddr,
+    },
+    Hosts {
+        content: String,
+    },
+    Environment {
+        variables: Vec<Variable>,
+    },
 }
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
@@ -49,6 +67,40 @@ impl Set {
     pub fn entries(&self) -> Result<Entries> {
         let mut entries = Entries::new();
         match &self.data {
+            Data::Proxy {
+                all_programs,
+                program,
+                vip,
+                port,
+                target,
+            } => {
+                if (*all_programs && !program.is_empty())
+                    || (!all_programs && program.trim().is_empty())
+                    || program.contains(['*', '?', '/', ':'])
+                    || program.chars().any(char::is_control)
+                {
+                    return Err("대상 프로그램의 정확한 서명 식별자를 입력하세요.".into());
+                }
+                if *port == 0 || target.port() == 0 {
+                    return Err("포트는 1~65535입니다.".into());
+                }
+                let dest = target.ip().to_canonical();
+                if !unicast(dest) {
+                    return Err("대상은 단일 호스트 IP로 지정하세요.".into());
+                }
+                let host = if let Ok(ip) = vip.parse::<IpAddr>() {
+                    let ip = ip.to_canonical();
+                    if !unicast(ip) || (ip == dest && *port == target.port()) {
+                        return Err("원본 VIP와 대상 주소를 확인하세요.".into());
+                    }
+                    ip.to_string()
+                } else {
+                    hostname(vip).ok_or("원본 VIP는 IP 또는 도메인으로 입력하세요.")?
+                };
+                let scope = if *all_programs { "*" } else { program.as_str() };
+                entries.insert(format!("proxy:{scope}:{host}:{port}"), target.to_string());
+            }
+            Data::RetiredTcp { .. } => return Err("지원이 종료된 설정입니다.".into()),
             Data::Environment { variables } => {
                 for variable in variables {
                     let (key, value) = match variable {
@@ -112,22 +164,8 @@ impl Set {
                         return Err(error("호스트 이름이 필요합니다."));
                     }
                     for alias in fields {
-                        let name = alias
-                            .strip_suffix('.')
-                            .unwrap_or(alias)
-                            .to_ascii_lowercase();
-                        if name.len() > 253
-                            || name.bytes().all(|c| c.is_ascii_digit() || c == b'.')
-                            || name.split('.').any(|s| {
-                                s.is_empty()
-                                    || s.len() > 63
-                                    || s.starts_with('-')
-                                    || s.ends_with('-')
-                                    || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-                            })
-                        {
-                            return Err(error("호스트 이름을 확인하세요."));
-                        }
+                        let name =
+                            hostname(alias).ok_or_else(|| error("호스트 이름을 확인하세요."))?;
                         if entries
                             .insert(format!("host:{name}"), ip.to_string())
                             .is_some()
@@ -143,6 +181,30 @@ impl Set {
         }
         Ok(entries)
     }
+}
+
+fn unicast(ip: IpAddr) -> bool {
+    !ip.is_unspecified() && !ip.is_multicast() && !matches!(ip, IpAddr::V4(v) if v.is_broadcast())
+}
+
+fn hostname(value: &str) -> Option<String> {
+    let name = value
+        .strip_suffix('.')
+        .unwrap_or(value)
+        .to_ascii_lowercase();
+    if name.len() > 253
+        || name.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        || name.split('.').any(|s| {
+            s.is_empty()
+                || s.len() > 63
+                || s.starts_with('-')
+                || s.ends_with('-')
+                || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+    {
+        return None;
+    }
+    Some(name)
 }
 
 impl Config {
@@ -180,7 +242,9 @@ impl Config {
             if set.name.trim().is_empty() {
                 return Err("세트 이름을 입력하세요.".into());
             }
-            set.entries()?;
+            if !matches!(set.data, Data::RetiredTcp { .. }) {
+                set.entries()?;
+            }
         }
         Ok(())
     }

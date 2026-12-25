@@ -57,6 +57,75 @@ fn fixture() -> (tempfile::TempDir, Session<Fake>) {
         .unwrap();
     (dir, s)
 }
+
+#[test]
+fn retired_forward_is_inert_and_old_proxy_stays_scoped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    std::fs::write(&path,r#"{"version":1,"sets":[
+        {"id":"old","name":"old","kind":"tcp","port":18080,"target":"127.0.0.1:8080"},
+        {"id":"proxy","name":"proxy","kind":"proxy","program":"client.a","vip":"db.example.test","port":3306,"target":"192.0.2.10:13306"}
+    ]}"#).unwrap();
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    let rows = s.rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["data"]["allPrograms"], false);
+    assert!(s.switch("old", true).is_err());
+    assert!(!s.has_records());
+    s.edit("".into(), Some(set("new", &[("REGION", "local")])))
+        .unwrap();
+    assert!(std::fs::read_to_string(path)
+        .unwrap()
+        .contains("127.0.0.1:8080"));
+}
+
+#[test]
+fn proxy_drafts_scope_conflicts_and_never_enable_a_listener() {
+    let (_dir, mut session) = fixture();
+    let rule = |program: &str, vip: &str, port| Set {
+        id: "draft".into(),
+        name: "draft".into(),
+        data: Data::Proxy {
+            all_programs: false,
+            program: program.into(),
+            vip: vip.into(),
+            port,
+            target: "192.0.2.10:13306".parse().unwrap(),
+        },
+    };
+    let draft = rule("com.example.client", "DB.Example.test.", 3306);
+    let key = draft.entries().unwrap();
+    assert_eq!(
+        key,
+        rule("com.example.client", "db.example.test", 3306)
+            .entries()
+            .unwrap()
+    );
+    assert_ne!(
+        key,
+        rule("com.example.other", "db.example.test", 3306)
+            .entries()
+            .unwrap()
+    );
+    assert_ne!(
+        key,
+        rule("com.example.client", "db.example.test", 3307)
+            .entries()
+            .unwrap()
+    );
+    assert!(rule("com.example.client", "192.0.2.9", 3306)
+        .entries()
+        .is_ok());
+    assert!(rule("*", "192.0.2.9", 3306).entries().is_err());
+    assert!(rule("com.example.client", "*.test", 3306)
+        .entries()
+        .is_err());
+    session.edit("".into(), Some(draft)).unwrap();
+    assert!(session.switch("draft", true).is_err());
+    assert!(!session.has_records());
+    assert!(session.env.values.borrow().is_empty());
+}
+
 #[test]
 fn read_failure_after_write_rechecks_and_rolls_back() {
     let (_dir, mut s) = fixture();
@@ -457,4 +526,74 @@ fn keychain_addresses_are_stable_until_unregistered_and_never_switch() {
     assert!(address(&s).is_null());
     s.secret("first", "API_TOKEN", Add).unwrap();
     assert_ne!(address(&s), original);
+}
+
+#[test]
+fn proxy_forwards_and_restores_with_fake_alias() {
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        time::Duration,
+    };
+    let (dir, mut s) = fixture();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = occupied.local_addr().unwrap();
+    let draft = |id: &str, vip: &str, port: u16| Set {
+        id: id.into(),
+        name: id.into(),
+        data: Data::Proxy {
+            all_programs: true,
+            program: String::new(),
+            vip: vip.into(),
+            port,
+            target: server.local_addr().unwrap(),
+        },
+    };
+    for set in [
+        draft("vip", "192.0.2.1", address.port()),
+        draft("same", "192.0.2.1", 3307),
+        draft("low", "192.0.2.2", 80),
+    ] {
+        s.edit("".into(), Some(set)).unwrap();
+    }
+    assert!(s.switch("low", true).is_err());
+    assert!(s.switch("vip", true).is_err());
+    assert!(!s.has_records());
+    let marker = dir.path().join("vip-192.0.2.1.pending");
+    assert!(!marker.exists());
+    drop(occupied);
+    s.switch("vip", true).unwrap();
+    assert!(s.has_records() && marker.exists());
+    assert_eq!(s.rows().unwrap()[1]["attention"], false);
+    assert!(s.switch("same", true).is_err());
+    assert!(s.edit("vip".into(), None).is_err());
+    let timeout = Duration::from_secs(3);
+    let mut client = TcpStream::connect_timeout(&address, timeout).unwrap();
+    client.set_read_timeout(Some(timeout)).unwrap();
+    server.set_nonblocking(true).unwrap();
+    let start = std::time::Instant::now();
+    let mut backend = loop {
+        if let Ok((stream, _)) = server.accept() {
+            break stream;
+        }
+        assert!(start.elapsed() < timeout);
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    backend.set_nonblocking(false).unwrap();
+    backend.set_read_timeout(Some(timeout)).unwrap();
+    backend.write_all(b"hello").unwrap();
+    let mut data = [0; 5];
+    client.read_exact(&mut data).unwrap();
+    assert_eq!(&data, b"hello");
+    s.disable_all().unwrap();
+    assert!(!marker.exists() && !s.has_records());
+    client.write_all(b"still").unwrap();
+    backend.read_exact(&mut data).unwrap();
+    assert_eq!(&data, b"still");
+    drop(client);
+    drop(backend);
+    s.switch("vip", true).unwrap();
+    s.stop_proxies().unwrap();
+    assert!(!marker.exists());
 }

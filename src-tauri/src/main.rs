@@ -1,6 +1,7 @@
 mod config;
 mod environment;
 mod hosts;
+mod proxy;
 mod session;
 #[cfg(feature = "smoke")]
 mod smoke;
@@ -244,11 +245,30 @@ fn hide_panel(app: AppHandle) {
 }
 
 #[tauri::command]
-fn quit(app: AppHandle) {
+fn quit(app: AppHandle, state: State<'_, Shared>) -> Result<()> {
+    {
+        let mut guard = state.lock().map_err(|_| "상태 오류")?;
+        if let Ok(Workspace {
+            mode: Mode::Live(session),
+            ..
+        }) = guard.as_mut()
+        {
+            session.stop_proxies()?;
+        }
+    }
     app.exit(0);
+    Ok(())
 }
 
 fn main() {
+    #[cfg(all(debug_assertions, not(any(test, feature = "smoke"))))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-vip")) {
+        if let Err(error) = proxy::verify::run() {
+            eprintln!("FAIL: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--zsh-env")) {
         session::zsh::run(&Backend::default());
         return;
