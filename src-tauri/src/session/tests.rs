@@ -861,3 +861,25 @@ fn modified_recovery_is_preserved_and_missing_config_not_recreated() {
     assert!(Session::open(dir.path().into(), Fake::default()).is_err());
     assert!(!config.exists());
 }
+
+#[test]
+fn pending_vip_without_config_is_visible_and_never_authorizes_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("vip-192.0.2.12.pending");
+    let alias = dir.path().join("mock-vip-192.0.2.12");
+    fs::write(&marker, "").unwrap();
+    fs::write(&alias, "present").unwrap();
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    assert!(!dir.path().join("config.json").exists());
+    for state in ["present", "unknown"] {
+        fs::write(&alias, state).unwrap();
+        let v = serde_json::to_value(s.snapshot(dir.path()).unwrap()).unwrap();
+        assert!(v["proxyError"].as_str().unwrap().contains("192.0.2.12"));
+        assert!(s.disable_all().unwrap_err().contains("VIP"));
+        assert!(marker.exists());
+        assert_eq!(fs::read_to_string(&alias).unwrap(), state);
+    }
+    fs::remove_file(alias).unwrap();
+    s.disable_all().unwrap();
+    assert!(!marker.exists());
+}

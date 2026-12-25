@@ -321,6 +321,29 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
 fn check_hosts_warning(dir: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) {
     let file = dir.join("session/mock-hosts");
     let clean = std::fs::read(&file).unwrap();
+    let marker = dir.join("session/vip-192.0.2.12.pending");
+    let alias = dir.join("session/mock-vip-192.0.2.12");
+    std::fs::write(&alias, "unknown").unwrap();
+    std::fs::write(&marker, "").unwrap();
+    tauri::Emitter::emit(editor.app_handle(), "changed", ()).unwrap();
+    for window in [editor, panel] {
+        wait(window,"document.querySelector('#proxy-error:not([hidden])')?.textContent.includes('192.0.2.12')");
+    }
+    click(panel, "#off");
+    wait(
+        panel,
+        "document.querySelector('output').textContent.includes('변경 실패')",
+    );
+    assert!(marker.exists());
+    std::fs::remove_file(alias).unwrap();
+    click(panel, "#off");
+    for window in [editor, panel] {
+        wait(window, "document.querySelector('#proxy-error').hidden");
+    }
+    assert!(!marker.exists());
+    println!(
+        "PASS: unresolved VIP without a set, failed query and verified recovery in both windows"
+    );
     let orphan = b"# BEGIN DEVSWITCH\n::1 orphan.test\n# END DEVSWITCH\n";
     std::fs::write(&file, orphan).unwrap();
     tauri::Emitter::emit(editor.app_handle(), "changed", ()).unwrap();

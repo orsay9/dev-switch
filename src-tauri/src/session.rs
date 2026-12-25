@@ -27,6 +27,7 @@ type Journal = BTreeMap<String, BTreeMap<String, Record>>;
 pub struct Snapshot {
     rows: Vec<serde_json::Value>,
     hosts_error: Option<String>,
+    proxy_error: Option<String>,
     zsh: Option<zsh::LinkState>,
     zsh_error: Option<String>,
 }
@@ -190,6 +191,8 @@ impl<E: Environment> Session<E> {
             .map_err(|_| "세션 잠금 실패")?;
         lock.try_lock()
             .map_err(|_| "다른 DevSwitch가 실행 중입니다. 한 앱만 실행하세요.")?;
+        let proxies = crate::proxy::Manager::default();
+        let pending = proxies.pending(&path);
         let file = path.join("config.json");
         let config = match Config::read(&file) {
             Ok(config) => config,
@@ -203,7 +206,10 @@ impl<E: Environment> Session<E> {
                     );
                 }
                 let empty = Config::parse(r#"{"version":1,"sets":[]}"#)?;
-                empty.store(&file)?;
+                // 설정이 유실된 상태에서는 읽기 전용으로 잔여 VIP를 보여 준다.
+                if pending.is_ok_and(|ips| ips.is_empty()) {
+                    empty.store(&file)?;
+                }
                 empty
             }
             _ => {
@@ -237,7 +243,7 @@ impl<E: Environment> Session<E> {
         }
         Ok(Self {
             hosts: crate::hosts::Hosts::open(&path)?,
-            proxies: Default::default(),
+            proxies,
             config,
             vault: secrets::Vault::default(),
             path,
@@ -354,16 +360,34 @@ impl<E: Environment> Session<E> {
         };
         let mut rows = Vec::new();
         let hosts = self.hosts.status(&self.config);
+        let pending = self.proxies.pending(&self.path);
+        let mut orphan = pending.as_ref().cloned().unwrap_or_default();
+        let unhealthy: HashSet<_> = self
+            .proxies
+            .ids()
+            .into_iter()
+            .filter(|id| !self.proxies.healthy(id))
+            .collect();
         let recorded = hosts.is_err().then(|| self.hosts.ids().unwrap_or_default());
         for set in &self.config.sets {
             if matches!(set.data, Data::Proxy { .. }) {
                 let enabled = self.proxies.contains(&set.id);
-                let issue = if enabled && !self.proxies.healthy(&set.id) {
+                let plan = crate::proxy::Plan::new(set);
+                let issue = if enabled && (!self.proxies.connected() || unhealthy.contains(&set.id))
+                {
                     Some("VIP 변경 또는 중계 중단 · 해제를 재시도하세요.".to_owned())
+                } else if let (Ok(plan), Ok(ips)) = (&plan, &pending) {
+                    orphan.remove(&plan.ip);
+                    ips.contains(&plan.ip).then(|| {
+                        format!(
+                            "VIP {} 확인 필요 · 주소 상태를 확인하고 모두 끄기를 재시도하세요.",
+                            plan.ip
+                        )
+                    })
                 } else {
-                    self.proxies.recovered(&self.path, set).err()
+                    None
                 };
-                let unsupported = crate::proxy::Plan::new(set).err();
+                let unsupported = plan.err();
                 rows.push(serde_json::json!({
                     "id":set.id,"name":set.name,"kind":"proxy","data":set.data,
                     "enabled":enabled,"attention":issue.is_some(),"switchable":unsupported.is_none(),
@@ -434,6 +458,18 @@ impl<E: Environment> Session<E> {
             rows,
             // 세트가 없으면 경고를 표시할 행도 없다.
             hosts_error: hosts.err().filter(|_| !self.has_hosts_sets()),
+            proxy_error: pending.err().or_else(|| {
+                (!orphan.is_empty()).then(|| {
+                    format!(
+                        "미해결 VIP {} · 주소와 원래 설정을 확인한 뒤 모두 끄기를 재시도하세요.",
+                        orphan
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })
+            }),
             zsh,
             zsh_error,
         })
@@ -443,6 +479,7 @@ impl<E: Environment> Session<E> {
         if matches!(self.find(id)?.data, Data::Proxy { .. }) {
             self.errors.remove(id);
             if !target {
+                self.proxies.recovered(&self.path, self.find(id)?)?;
                 return self.proxies.stop(&self.path, id);
             }
             self.check_config()?;
@@ -672,7 +709,12 @@ impl<E: Environment> Session<E> {
 
     pub fn disable_all(&mut self) -> Result<()> {
         let ids: Vec<_> = self.journal.keys().cloned().collect();
-        let mut failed = usize::from(self.stop_proxies().is_err());
+        let proxy_failed = self.stop_proxies().is_err()
+            || !self
+                .proxies
+                .pending(&self.path)
+                .is_ok_and(|ips| ips.is_empty());
+        let mut failed = 0;
         // 여러 Hosts 세트도 한 번의 인증으로 해제한다.
         let mut hosts_error = None;
         if self.has_hosts_sets() || self.hosts.needs_recovery().unwrap_or(true) {
@@ -699,6 +741,11 @@ impl<E: Environment> Session<E> {
             if self.switch(&id, false).is_err() {
                 failed += 1;
             }
+        }
+        if proxy_failed {
+            let reason = "VIP 회수 미확인 · 주소와 복구 기록을 확인하세요.";
+            hosts_error =
+                Some(hosts_error.map_or_else(|| reason.into(), |err| format!("{reason} · {err}")));
         }
         match (failed, hosts_error) {
             (0, None) => Ok(()),
