@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
-    "clean": "cargo clean --manifest-path src-tauri/Cargo.toml --target-dir src-tauri/target && rm -rf dist src-tauri/gen/schemas node_modules/.vite node_modules/.vite-temp",
+    "clean": "node scripts/clean.mjs",
+    "clean:rust": "node scripts/clean.mjs --rust",
+    "test:clean": "node --test scripts/clean.test.mjs",
     "check": "tsc --noEmit",
     "build": "npm run check && vite build",
     "build:mac": "APPLE_SIGNING_IDENTITY=- tauri build --bundles app && codesign --verify --deep --strict src-tauri/target/release/bundle/macos/DevSwitch.app",

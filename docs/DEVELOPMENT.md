@@ -22,9 +22,12 @@ open src-tauri/target/debug/bundle/macos/DevSwitch.app
 
 ## 빌드 산출물 정리
 
-저장소 루트에서 `npm run clean`을 실행한다. Rust 빌드 결과와 로컬 앱 번들·배포 ZIP, Tauri 생성 스키마, 프런트엔드 빌드 결과와 Vite 캐시를 삭제한다. 설치된 의존성과 사용자 설정은 유지한다.
+저장소 루트에서 빌드와 개발 서버를 중지한 뒤 실행한다. 아래 디렉터리의 **내용 전체**가 지워지므로 사용자 파일을 두지 않는다.
 
-Rust 산출물만 정리하려면 `cargo clean --manifest-path src-tauri/Cargo.toml`을 사용한다.
+- `npm run clean:rust`는 `src-tauri/target`만 제거한다. 이 안의 앱 번들과 ZIP도 포함한다.
+- `npm run clean`은 위 경로에 더해 `dist`, `src-tauri/gen/schemas`, `node_modules/.vite`, `node_modules/.vite-temp`를 제거한다. 나머지 의존성은 유지한다.
+
+정리 스크립트는 Cargo를 호출하지 않는다. `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` 및 Cargo 설정에서 지정한 다른 위치는 그대로 둔다. 지정 경로나 프로젝트 안의 상위 경로가 심볼릭 링크이거나 디렉터리가 아니면 삭제 전에 중단한다. `npm run test:clean`은 임시 프로젝트와 가짜 공유 경로에서 두 명령을 검증한다.
 
 ## 기본 검사
 
