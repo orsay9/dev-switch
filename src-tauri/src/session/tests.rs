@@ -59,6 +59,29 @@ fn fixture() -> (tempfile::TempDir, Session<Fake>) {
 }
 
 #[test]
+fn order_persists_without_changing_active_sets_or_overwriting_external_edits() {
+    let (dir, mut s) = fixture();
+    s.edit("".into(), Some(set("qa", &[("C", "test")])))
+        .unwrap();
+    s.switch("dev", true).unwrap();
+    s.move_set("qa", "dev").unwrap();
+    let env = s.env.clone();
+    drop(s);
+    let mut s = Session::open(dir.path().into(), env).unwrap();
+    let rows = s.rows().unwrap();
+    assert_eq!(rows[0]["id"], "qa");
+    assert_eq!(rows[1]["enabled"], true);
+    s.switch("dev", false).unwrap();
+    assert!(s.env.values.borrow().is_empty());
+    let path = dir.path().join("config.json");
+    let external = r#"{"version":1,"sets":[]}"#;
+    std::fs::write(&path, external).unwrap();
+    assert!(s.move_set("dev", "qa").is_err());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), external);
+    assert_eq!(s.rows().unwrap()[0]["id"], "qa");
+}
+
+#[test]
 fn retired_forward_is_inert_and_old_proxy_stays_scoped() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.json");
@@ -74,6 +97,8 @@ fn retired_forward_is_inert_and_old_proxy_stays_scoped() {
     assert!(!s.has_records());
     s.edit("".into(), Some(set("new", &[("REGION", "local")])))
         .unwrap();
+    assert!(s.move_set("old", "new").is_err());
+    s.move_set("new", "proxy").unwrap();
     assert!(std::fs::read_to_string(path)
         .unwrap()
         .contains("127.0.0.1:8080"));

@@ -23,13 +23,14 @@
       },
       {
         "label": "manager",
-        "title": "DevSwitch 설정",
-        "width": 860,
-        "height": 580,
+        "dragDropEnabled": false,
+        "title": "DevSwitch",
+        "width": 940,
+        "height": 640,
         "minWidth": 700,
         "minHeight": 480,
         "center": true,
-        "visible": false
+        "visible": true
       }
     ],
     "security": {

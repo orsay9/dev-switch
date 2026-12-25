@@ -94,6 +94,10 @@ async fn snapshot(state: State<'_, Shared>) -> Result<serde_json::Value> {
 #[derive(serde::Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 enum Change {
+    Move {
+        id: String,
+        to: String,
+    },
     Switch {
         id: String,
         target: bool,
@@ -133,6 +137,10 @@ async fn change(
             return Err("모드가 변경됐습니다. 다시 확인하세요.".into());
         }
         match (&mut ws.mode, request) {
+            (mode, Change::Move { id, to }) if window.label() == "manager" => match mode {
+                Mode::Demo(demo) => demo.move_set(&id, &to),
+                Mode::Live(session) => session.move_set(&id, &to),
+            },
             (_, Change::Mode { target }) => ws.set_live(target),
             (Mode::Demo(demo), Change::Switch { id, target, trial }) => {
                 demo.switch(&id, target, trial)
@@ -230,6 +238,9 @@ fn manage(app: AppHandle) -> Result<()> {
     if let Some(panel) = app.get_webview_window("switcher") {
         let _ = panel.hide();
     }
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Regular)
+        .map_err(|_| "Dock 표시 실패")?;
     manager
         .unminimize()
         .and_then(|_| manager.show())
@@ -280,8 +291,6 @@ fn main() {
     }
     tauri::Builder::default()
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             #[cfg(not(feature = "smoke"))]
             let path = app.path().app_data_dir()?.join("demo/config.json");
             #[cfg(feature = "smoke")]
@@ -297,7 +306,12 @@ fn main() {
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let _ = window.hide();
+                if window.hide().is_ok() && window.label() == "manager" {
+                    #[cfg(target_os = "macos")]
+                    let _ = window
+                        .app_handle()
+                        .set_activation_policy(tauri::ActivationPolicy::Accessory);
+                }
             }
             WindowEvent::Focused(false) if window.label() == "switcher" => {
                 let _ = window.hide();
@@ -316,6 +330,12 @@ fn main() {
             hide_panel,
             quit
         ])
-        .run(tauri::generate_context!())
-        .expect("DevSwitch 시작 실패");
+        .build(tauri::generate_context!())
+        .expect("DevSwitch 시작 실패")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. }) {
+                let _ = manage(app.clone());
+            }
+        });
 }

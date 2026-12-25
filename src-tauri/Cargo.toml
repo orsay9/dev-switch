@@ -21,5 +21,5 @@ uuid = { version = "1", features = ["v4"] }
 smoke = ["dep:objc2-app-kit", "dep:objc2-foundation"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSEvent", "NSGraphicsContext", "NSStatusItem", "NSStatusBarButton", "NSWindow", "NSView", "NSResponder", "NSButton", "NSControl"] }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSApplication", "NSRunningApplication", "NSEvent", "NSGraphicsContext", "NSStatusItem", "NSStatusBarButton", "NSWindow", "NSView", "NSResponder", "NSButton", "NSControl"] }
 objc2-foundation = { version = "0.3", optional = true, default-features = false }

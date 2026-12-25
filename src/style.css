@@ -58,7 +58,7 @@ main {
 }
 .panel,
 aside {
-  padding: 17px 16px 12px;
+  padding: 18px 12px 12px;
 }
 header,
 .line,
@@ -72,7 +72,8 @@ footer,
   gap: 10px;
 }
 header {
-  justify-content: space-between;
+  gap: 9px;
+  padding: 0 5px 10px;
 }
 b {
   font-size: 18px;
@@ -86,7 +87,11 @@ b {
 .demo {
   color: #4c6960;
   font-size: 12px;
-  margin: 6px 0 10px;
+  margin-left: auto;
+  font-weight: 600;
+  background: #e7eeeb;
+  padding: 3px 8px;
+  border-radius: 20px;
 }
 nav,
 article {
@@ -132,7 +137,8 @@ p {
 .toggle {
   border: 0;
   padding: 3px;
-  background: #ccd6d2;
+  flex: none;
+  background: #bdcbc6;
   width: 37px;
   border-radius: 20px;
 }
@@ -153,7 +159,7 @@ p {
 .toggle[aria-checked="true"]:after {
   margin-left: auto;
 }
-button.toggle:hover:not(:disabled),
+button.toggle[aria-checked="true"]:hover:not(:disabled),
 button.primary:hover {
   background: #429b7b;
 }
@@ -187,7 +193,8 @@ output:not(:empty) {
   flex-direction: row;
 }
 aside {
-  width: 238px;
+  width: 244px;
+  background: #f4f7f6;
   flex-shrink: 0;
   border-right: 1px solid var(--line);
 }
@@ -258,9 +265,7 @@ textarea {
   padding-inline: 24px;
 }
 .testing:not(:empty) {
-  border-top: 1px solid var(--line);
-  margin-top: 16px;
-  padding-top: 8px;
+  margin-bottom: 8px;
 }
 .testing button {
   font-size: 12px;
@@ -285,7 +290,8 @@ dialog::backdrop {
   color: var(--green);
 }
 .demo.live {
-  color: #975119;
+  background: #dcefe6;
+  color: #116545;
   font-weight: 600;
 }
 dialog {
@@ -326,3 +332,131 @@ fieldset p {
 .secret .open-keychain { margin: 10px 0; }
 .access-guide ol { padding-left: 20px; line-height: 1.6; }
 .access-guide li + li { margin-top: 5px; }
+
+/* The same status colors and switches are used in the compact menu. */
+main svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#home, .dash-title, .list-heading, .open-set, .set-line, .stats button {
+  display: flex;
+  align-items: center;
+}
+#home {
+  border: 0;
+  background: transparent;
+  gap: 9px;
+  margin: 5px 0;
+  padding: 10px;
+  font-weight: 600;
+}
+#home[aria-current=page], #home:hover { background: #dcefe6; color: #0e664a; }
+aside nav { margin-bottom: 12px; }
+
+.dashboard > * { flex-shrink: 0; }
+.dash-title, .list-heading { justify-content: space-between; }
+.dash-title h1 { margin: 0; font-size: 24px; letter-spacing: -.8px; }
+.dash-title { margin-bottom: 20px; }
+.dash-title .create { background: var(--green); color: white; border: 0; }
+.dash-title .create:hover { background: #095d41; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.stats button {
+  padding: 16px;
+  justify-content: space-between;
+  background: #f7f9f8;
+  border: 1px solid transparent;
+  color: #51655e;
+  border-radius: 12px;
+  gap: 6px;
+}
+.stats button[aria-pressed=true] { background: #e9f6ef; color: #095d41; border-color: #84bda7; }
+.stats strong { font-size: 24px; font-variant-numeric: tabular-nums; }
+.stats .active strong { color: var(--green); }
+.stats .issues[aria-pressed=true] { background: #fff5ec; color: #984723; border-color: #e8bd9e; }
+.list-heading { margin: 20px 0 9px; min-height: 30px; }
+.dashboard h2 { font-size: 15px; letter-spacing: -.3px; }
+.list-heading button { font-size: 12px; border: 0; padding: 6px 9px; color: #49645b; }
+.set-list { border: 1px solid var(--line); border-radius: 13px; overflow: hidden; }
+.set-line + .set-line { border-top: 1px solid #edf1ef; }
+.set-line { padding: 0 14px; gap: 13px; }
+.set-line:hover { background: #f6faf8; }
+.open-set, .open-set:hover:not(:disabled) {
+  background: transparent;
+  border: none;
+  text-align: left;
+  gap: 12px;
+  padding: 12px 0;
+  flex: 1;
+  min-width: 0;
+}
+.set-text { flex: 1; min-width: 0; }
+.set-text .name { display: block; font-size: 14px; font-weight: 600; margin-bottom: 3px; }
+.set-text small { font-size: 11px; }
+.mark, .chevron { display: grid; place-items: center; width: 37px; flex-shrink: 0; }
+.mark { height: 37px; background: #e5f3ed; color: #157456; border-radius: 10px; }
+.mark.hosts { color: #3565a3; background: #edf3fc; }
+.mark.proxy { color: #7356b0; background: #f3effe; }
+.mark.keychain { color: #986022; background: #fcf2df; }
+.chevron { font-size: 20px; color: #788e85; }
+.empty { text-align: center; padding: 38px 14px; }
+.empty p { margin: 9px 0 18px; }
+@media (max-width: 790px) {
+  .manager section { padding: 16px; }
+  .stats button { padding: 12px 9px; font-size: 12px; }
+  .set-line { padding: 0 10px; gap: 8px; }
+}
+
+.brand {
+  display: grid;
+  gap: 3px;
+  padding: 7px 6px;
+  border-radius: 9px;
+  background: var(--green);
+}
+.brand::before, .brand::after {
+  content: "";
+  width: 18px;
+  height: 7px;
+  border-radius: 6px;
+  background: radial-gradient(circle at 14px center, #fff 2px, transparent 2.5px), #ffffff50;
+}
+.brand::after { transform: rotate(180deg); }
+.nav-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 10px 7px 4px;
+  color: #61756f;
+  font-size: 11px;
+  font-weight: 600;
+}
+.panel { background: #fbfcfc; }
+.panel header { border-bottom: 1px solid var(--line); }
+.panel .block { padding: 0 6px; }
+.panel .block + .block { border-top: 1px solid #edf1ef; }
+.panel .line { min-height: 54px; }
+.panel footer { padding-top: 8px; justify-content: space-between; }
+.panel footer button { padding: 7px; }
+.panel .mark, aside .mark { width: 31px; height: 31px; border-radius: 9px; }
+aside .mark { width: 27px; height: 27px; }
+aside .mark svg { width: 16px; height: 16px; }
+aside .pick { padding: 8px; gap: 8px; border-radius: 9px; }
+aside .set-text .name, .panel .set-text .name { font-size: 13px; margin-bottom: 1px; }
+aside .set-text { text-align: left; }
+aside .state { max-width: 70px; text-align: right; font-size: 11px; }
+.active-dot { width: 7px; height: 7px; border-radius: 50%; background: #16805c; margin-right: 5px; }
+aside #mode, aside #zsh { font-size: 12px; border-color: transparent; background: transparent; }
+aside #mode:hover, aside #zsh:hover { background: #e3efe9; }
+article > .set-help { margin: 10px 0; color: #526860; }
+.testing summary { font-size: 12px; color: #63776f; cursor: pointer; }
+.list-tools { display: flex; gap: 4px; }
+.list-tools .reorder { color: var(--green); }
+.set-line[draggable=true] { min-height: 62px; cursor: grab; user-select: none; -webkit-user-select: none; }
+.grip { color: #7d928b; font-size: 19px; }
+.move { padding: 4px 9px; font-size: 16px; }
+.set-line.drop-target { background: #e3f4eb; box-shadow: inset 3px 0 var(--green); }

@@ -49,12 +49,18 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             thread::sleep(Duration::from_secs(1));
             let panel = handle.get_webview_window("switcher").unwrap();
             let editor = handle.get_webview_window("manager").unwrap();
-            assert!(!editor.is_visible().unwrap() && !panel.is_visible().unwrap());
+            wait(&editor, "!!document.querySelector('.dashboard .set-line') && !document.querySelector('fieldset')");
+            assert!(editor.is_visible().unwrap() && !panel.is_visible().unwrap());
+            check_dock(&editor, true);
+            editor.close().unwrap();
+            check_dock(&editor, false);
+            assert!(!editor.is_visible().unwrap());
+            println!("PASS: launch dashboard, close to menu bar with Dock hidden");
             tray_click(&panel, true);
             tray_click(&panel, false);
             tray_click(&panel, true);
             if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "restart" {
-                wait(&panel, "document.querySelectorAll('.toggle:not(:disabled)').length===4 && document.body.innerText.includes('Smoke') && !document.body.innerText.includes('확인 필요') && document.querySelector('#count').textContent==='0개 켜짐'");
+                wait(&panel, "document.querySelectorAll('.toggle:not(:disabled)').length===4 && document.querySelectorAll('nav .name')[3]?.textContent==='Smoke' && !document.body.innerText.includes('확인 필요') && document.querySelector('#count').textContent==='0개 켜짐'");
                 println!("PASS: fresh process retained edits and reset switches");
                 click(&panel, "#manage");
                 wait(
@@ -65,7 +71,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 click(&editor, "dialog .danger");
                 wait(
                     &editor,
-                    "!!document.querySelector('.live') && !document.querySelector('.pick')",
+                    "!!document.querySelector('.live') && !!document.querySelector('.dashboard .empty') && !document.querySelector('.pick')",
                 );
                 click(&editor, "#zsh");
                 click(&editor, "dialog .danger");
@@ -82,10 +88,10 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 );
                 assert!(!dir.join(".zshrc").exists());
                 println!("PASS: zsh opt-in and removal (temporary home)");
-                click(&editor, "#add");
+                click(&editor, ".create");
                 eval(&editor,"document.querySelector('.title input').value='Session';document.querySelector('.pair input').value='DEVSWITCH_TEST';true");
                 click(&editor, ".primary");
-                wait(&editor,"document.querySelectorAll('.pick').length===1 && document.querySelectorAll('.testing button').length===1");
+                wait(&editor,"document.querySelectorAll('.pick').length===1 && document.querySelectorAll('.title .toggle').length===1");
                 tray_click(&panel, true);
                 wait(&panel,"document.querySelectorAll('.toggle').length===1 && !!document.querySelector('.live')");
                 click(&panel, ".toggle");
@@ -97,7 +103,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 eval(&editor,"document.querySelector('.title input').value='Local API';document.querySelector('select').value='hosts';document.querySelector('select').dispatchEvent(new Event('change'));document.querySelector('textarea').value='127.0.0.1 smoke.test';true");
                 click(&editor, ".primary");
                 wait(&editor, "document.querySelectorAll('.pick').length===2");
-                click(&editor, ".testing button");
+                click(&editor, ".title .toggle");
                 wait(&editor, "document.querySelector('fieldset').disabled");
                 let file = dir.join("session/mock-hosts");
                 assert!(std::fs::read_to_string(&file)
@@ -127,7 +133,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                     &editor,
                     "document.querySelector('output').innerText.includes('저장했습니다')",
                 );
-                wait(&panel, "document.querySelectorAll('.toggle').length===2 && document.querySelector('.summary.keychain .name')?.textContent==='Vault' && document.querySelector('.summary.keychain small').textContent==='등록됨' && !document.body.innerText.includes('API_TOKEN') && !document.querySelector('.summary button')");
+                wait(&panel, "document.querySelectorAll('.toggle').length===2 && document.querySelector('.summary.keychain .name')?.textContent==='Vault' && document.querySelector('.summary.keychain .state').textContent==='등록됨' && !document.body.innerText.includes('API_TOKEN') && !document.querySelector('.summary button')");
                 click(&editor, ".unregister");
                 wait(
                     &editor,
@@ -136,7 +142,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 println!("PASS: Keychain add, replace, no switch and unregister (memory)");
                 wait(
                     &panel,
-                    "document.querySelector('.summary.keychain small')?.textContent==='미등록'",
+                    "document.querySelector('.summary.keychain .state')?.textContent==='미등록'",
                 );
                 click(&editor, "#add");
                 wait(&editor, "!document.querySelector('option[value=tcp]')");
@@ -145,8 +151,8 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 eval(&editor,"['db.example.test','3306','2001:db8::10','13306'].forEach((v,i)=>document.querySelectorAll('.proxy input')[i].value=v);true");
                 click(&editor, ".primary");
                 wait(&editor, "document.querySelector('.selected').innerText.includes('저장 전용') && !document.querySelector('.testing button')");
-                wait(&editor, "Array.from(document.querySelectorAll('.proxy input'),e=>e.value).join('|')==='db.example.test|3306|2001:db8::10|13306' && document.querySelector('fieldset').innerText.includes('모든 앱')");
-                wait(&panel, "document.querySelector('.summary.proxy .name')?.textContent==='VIP' && document.querySelector('.summary.proxy small').textContent==='저장됨 · 미적용' && !document.querySelector('.summary button') && !document.body.innerText.includes('db.example.test') && document.querySelector('#count').textContent==='0개 켜짐'");
+                wait(&editor, "Array.from(document.querySelectorAll('.proxy input'),e=>e.value).join('|')==='db.example.test|3306|2001:db8::10|13306' && document.querySelector('.set-help').innerText.includes('모든 앱')");
+                wait(&panel, "document.querySelector('.summary.proxy .name')?.textContent==='VIP' && document.querySelector('.summary.proxy .state').textContent==='저장됨 · 미적용' && !document.querySelector('.summary button') && !document.body.innerText.includes('db.example.test') && document.querySelector('#count').textContent==='0개 켜짐'");
                 let port = std::net::TcpListener::bind("127.0.0.1:0")
                     .unwrap()
                     .local_addr()
@@ -154,7 +160,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                     .port();
                 eval(&editor,&format!("document.querySelector('.proxy input').value='192.0.2.1';document.querySelectorAll('.proxy input')[1].value='{port}';true"));
                 click(&editor, ".primary");
-                wait(&panel, "document.querySelectorAll('.toggle').length===3 && document.body.innerText.includes('다른 포트')");
+                wait(&panel, "document.querySelectorAll('.toggle').length===3 && !document.body.innerText.includes('다른 포트')");
                 click(&panel, ".toggle[aria-label=VIP]");
                 wait(&panel, "document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='true'");
                 click(&panel, "#off");
@@ -171,10 +177,27 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             click(&panel, ".block:nth-of-type(2) .toggle");
             wait(
                 &panel,
-                "document.querySelector('nav').innerText.includes('api.devswitch.test')",
+                "document.querySelector('output').innerText.includes('변경 실패') && !document.querySelector('nav').innerText.includes('api.devswitch.test')",
             );
             click(&panel, "#manage");
-            wait(&editor,"document.querySelectorAll('.pick').length===4 && document.querySelector('fieldset').disabled");
+            wait(&editor,"document.querySelectorAll('.pick').length===4 && document.querySelector('.stats .active strong')?.textContent==='1'");
+            check_dock(&editor, true);
+            click(&editor, ".stats .active");
+            wait(&editor, "document.querySelectorAll('.set-line').length===1");
+            click(&editor, ".open-set");
+            wait(&editor, "document.querySelector('fieldset')?.disabled");
+            click(&editor, "#home");
+            wait(&editor, "document.querySelectorAll('.set-line').length===4");
+            click(&editor, ".dashboard .toggle");
+            wait(
+                &panel,
+                "document.querySelector('#count').textContent==='0개 켜짐'",
+            );
+            click(&editor, ".dashboard .toggle");
+            wait(
+                &panel,
+                "document.querySelector('#count').textContent==='1개 켜짐'",
+            );
             assert!(editor.is_visible().unwrap());
             editor.close().unwrap();
             let start = Instant::now();
@@ -188,22 +211,34 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &editor,
                 "document.hasFocus() && document.querySelector('#count').textContent==='1개 켜짐'",
             );
-            click(&editor, "#add");
-            eval(&editor,"document.querySelector('.title input').value='Smoke';document.querySelector('textarea').value='127.0.0.1 demo.test';true");
+            click(&editor, ".create");
+            eval(&editor,"document.querySelector('.title input').value='Smoke';document.querySelector('textarea').value='127.0.0.1 demo.test';document.querySelector('textarea').dispatchEvent(new Event('input',{bubbles:true}));true");
+            click(&editor, "#home");
+            click(&editor, "dialog button");
+            wait(
+                &editor,
+                "document.querySelector('.title input')?.value==='Smoke'",
+            );
             click(&editor, ".primary");
             wait(&editor, "document.querySelectorAll('.pick').length===5");
-            click(&editor, ".testing button:nth-of-type(2)");
+            click(&editor, ".testing summary");
+            click(&editor, ".testing button:nth-of-type(1)");
             wait(
                 &editor,
                 "document.querySelector('.testing').innerText.includes('복원했습니다')",
             );
-            click(&editor, ".testing button:nth-of-type(3)");
+            click(&editor, ".testing summary");
+            click(&editor, ".testing button:nth-of-type(2)");
             wait(
                 &editor,
                 "document.querySelector('.selected').innerText.includes('확인 필요')",
             );
+            click(&editor, "#home");
+            click(&editor, ".stats .issues");
+            wait(&editor, "document.querySelectorAll('.set-line').length===1 && document.querySelector('.open-set').innerText.includes('Smoke')");
+            println!("PASS: dashboard filters, switch sync and unsaved draft protection");
             tray_click(&panel, true);
-            wait(&panel,"document.querySelectorAll('.toggle').length===4 && document.body.innerText.includes('Smoke')");
+            wait(&panel,"document.querySelectorAll('.toggle').length===3 && document.querySelector('.block:last-child .state')?.textContent==='확인 필요'");
             click(&panel, "#off");
             wait(
                 &panel,
@@ -211,7 +246,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             );
             wait(
                 &panel,
-                "document.querySelector('output').innerText.includes('확인 필요')",
+                "document.querySelector('output').innerText.includes('변경 실패')",
             );
             click(&panel, ".toggle");
             wait(
@@ -224,11 +259,63 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             );
             thread::sleep(Duration::from_millis(400));
             assert!(!panel.is_visible().unwrap());
-            println!("PASS: WebView open, toggle, sync, close/reopen, create, disable all, Escape");
+            click(&editor, ".stats .all");
+            click(&editor, ".reorder");
+            eval(
+                &editor,
+                r#"(() => {
+              const list = document.querySelectorAll('.set-line');
+              const dataTransfer = new DataTransfer();
+              for (const [index, type] of [[0,'dragstart'],[1,'dragover'],[1,'drop']])
+                list[index].dispatchEvent(new DragEvent(type,{dataTransfer,bubbles:true,cancelable:true}));
+              return true;
+            })()"#,
+            );
+            wait(&editor,"document.querySelector('.pick .name')?.textContent==='QA API' && !document.querySelector('main').inert");
+            wait(&panel,"document.querySelector('nav .name')?.textContent==='QA API' && document.querySelectorAll('.toggle')[1].getAttribute('aria-checked')==='true'");
+            click(&editor, ".set-line:last-child .move");
+            wait(
+                &editor,
+                "document.querySelectorAll('.pick .name')[3]?.textContent==='Smoke'",
+            );
+            wait(
+                &panel,
+                "document.querySelectorAll('nav .name')[3]?.textContent==='Smoke'",
+            );
+            click(&editor, ".reorder");
+            wait(
+                &editor,
+                "document.querySelectorAll('.open-set .name')[3]?.textContent==='Smoke'",
+            );
+            println!("PASS: custom order sync, WebView open, toggle, close/reopen, create, disable all, Escape");
         }));
         handle.exit(if result.is_ok() { 0 } else { 1 });
     });
     Ok(path)
+}
+
+fn check_dock(window: &WebviewWindow, visible: bool) {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    use objc2_foundation::MainThreadMarker;
+    let start = Instant::now();
+    loop {
+        let (tx, rx) = mpsc::channel();
+        window
+            .run_on_main_thread(move || {
+                let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+                tx.send(app.activationPolicy() == NSApplicationActivationPolicy::Regular)
+                    .unwrap();
+            })
+            .unwrap();
+        if rx.recv_timeout(Duration::from_secs(3)).unwrap() == visible {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "Dock visible expected {visible}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn eval(window: &WebviewWindow, js: &str) -> String {

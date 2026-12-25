@@ -80,6 +80,10 @@ impl Demo {
             .ok_or_else(|| "세트를 다시 선택하세요.".into())
     }
 
+    pub fn move_set(&mut self, id: &str, to: &str) -> Result<()> {
+        self.config.move_set(&self.path, id, to)
+    }
+
     pub fn edit(&mut self, id: String, draft: Option<Set>) -> Result<()> {
         let mut next = self.config.clone();
         if id.is_empty() {

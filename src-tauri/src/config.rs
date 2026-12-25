@@ -208,6 +208,30 @@ fn hostname(value: &str) -> Option<String> {
 }
 
 impl Config {
+    // Move only an existing visible set. Keep active IDs and hidden legacy data intact.
+    pub fn move_set(&mut self, path: &Path, id: &str, to: &str) -> Result<()> {
+        let position = |key: &str| {
+            self.sets
+                .iter()
+                .position(|s| s.id == key && !matches!(s.data, Data::RetiredTcp { .. }))
+                .ok_or("세트 목록이 변경됐습니다.")
+        };
+        let (from, target) = (position(id)?, position(to)?);
+        if from == target {
+            return Ok(());
+        }
+        let mut next = self.clone();
+        let item = next.sets.remove(from);
+        next.sets.insert(target, item);
+        let raw = fs::read_to_string(path).map_err(|_| "설정 읽기 실패")?;
+        if Self::parse(&raw)? != *self {
+            return Err("외부에서 설정이 변경됐습니다. 앱을 다시 시작하세요.".into());
+        }
+        next.store(path)?;
+        *self = next;
+        Ok(())
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let raw = match fs::read_to_string(path) {
             Ok(raw) => raw,

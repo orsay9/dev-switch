@@ -188,6 +188,10 @@ impl<E: Environment> Session<E> {
         result
     }
 
+    pub fn move_set(&mut self, id: &str, to: &str) -> Result<()> {
+        self.config.move_set(&self.path.join("config.json"), id, to)
+    }
+
     pub fn edit(&mut self, id: String, mut draft: Option<Set>) -> Result<()> {
         let mut next = self.config.clone();
         let old = if id.is_empty() {
