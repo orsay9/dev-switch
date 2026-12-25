@@ -1,0 +1,88 @@
+# 개발 및 검증
+
+[프로젝트 소개](../README.md) · [사용 가이드](USAGE.md) · [구현 구조](ARCHITECTURE.md)
+
+## 개발 환경
+
+저장소 루트에서 실행한다. macOS, Xcode Command Line Tools, stable Rust(Cargo), Node.js와 npm이 필요하다. 검증 환경은 macOS 27.2.1 arm64, Rust 1.100.1, Node 26.5.0, npm 11.17.0이다.
+
+```sh
+npm ci
+npm run tauri -- dev
+```
+
+개발 서버 없이 실행하려면 아래처럼 로컬 디버그 앱을 만든다. 두 방식을 동시에 실행하지 않는다.
+
+```sh
+npm run tauri -- build --debug --bundles app
+open src-tauri/target/debug/bundle/macos/DevSwitch.app
+```
+
+개발 모드와 일반 디버그 앱은 **실제 사용자 설정**을 공유한다. 코드 수정 후 실제 시스템에 적용하지 않고 확인하려면 아래의 격리 검사를 사용한다.
+
+## 기본 검사
+
+```sh
+npm run build
+(
+  cd src-tauri &&
+  cargo fmt --check &&
+  cargo test --locked -- --test-threads=1 &&
+  cargo clippy --locked --all-targets --all-features -- -D warnings &&
+  cargo clippy --locked -- -D warnings
+)
+```
+
+일반 테스트는 실제 로그인 세션에 쓰는 두 검사를 제외한다. [Keychain 쿼리 검사](../src-tauri/tests/keychain_queries.m)는 네이티브 입력창과 키체인 호출을 모의 구현으로 대체한다.
+
+```sh
+(
+  cd src-tauri &&
+  clang -fobjc-arc -Wall -Werror -framework AppKit -framework Security tests/keychain_queries.m -o target/keychain-queries &&
+  target/keychain-queries
+)
+```
+
+## 격리된 UI 검사
+
+```sh
+APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app --features smoke --config '{"productName":"DevSwitchSmoke"}'
+./src-tauri/target/release/bundle/macos/DevSwitchSmoke.app/Contents/MacOS/devswitch
+```
+
+로그인한 macOS 데스크톱에서 실행한다. [smoke 테스트](../src-tauri/src/smoke.rs)는 임시 홈과 모의 저장소를 사용하고 앱 자체에 합성 클릭을 보낸다. 창 전환, 네 종류의 세트 관리, 순서 저장, 종료와 재시작 후 복원을 검사한다. 실제 관리자 인증이나 IDE에서의 전달을 검증하지는 않는다.
+
+일반 릴리스는 `npm run build:mac`으로 다시 빌드한다. 이 명령은 로컬 ad-hoc 서명을 적용하고 `codesign --verify --deep --strict`로 번들을 검사한다. 빌드 결과물은 [설치 안내](../README.md#설치와-실행)를 참고한다.
+
+## 실제 Mac 연동 검사
+
+아래 검사는 일반 테스트와 달리 시스템 상태를 바꾼다. 먼저 대상과 원복 조건을 확인한다.
+
+### 로그인 세션과 새 zsh 탭
+
+[두 테스트](../src-tauri/src/session/tests.rs)는 현재 로그인 세션에 미등록 상태인 무작위 환경변수 키 3개를 임시로 쓰고 검사 후 제거한다. zsh는 임시 홈과 일반 디버그 앱의 실행 파일을 사용하며 사용자 시작 파일은 수정하지 않는다.
+
+```sh
+npm run tauri -- build --debug --bundles app
+(cd src-tauri && cargo test --locked session::tests::mac_ -- --ignored --test-threads=1)
+```
+
+### 회사 서버 없이 실제 전환 확인
+
+관리자 인증이 필요하다. 아래 검증 도구가 사용할 주소를 다른 통신에서 사용 중이라면 실행하지 않는다.
+
+```sh
+cargo run --locked --manifest-path src-tauri/Cargo.toml --bin devswitch -- --verify-vip
+```
+
+디버그 전용 [검증 도구](../src-tauri/src/proxy/verify.rs)는 문서용 `192.0.2.123`이 이미 로컬에 있으면 중단한다. 실제 앱과 같은 코드로 lo0에 /32를 추가하며 해당 IP 전체에 잠시 영향을 준다. 원본과 대상 포트는 자동 선택하고 별도 서버나 앱 설정이 필요 없다.
+
+정상 결과는 `ON: … ping/pong OK`와 `OFF: 임시 주소 없음 · 원래 경로 일치`가 두 번씩 나오는 것이다. OFF에서는 외부 접속을 시도하지 않는다. 복원 오류가 나면 아래 명령으로 잔여 주소를 확인하고 소유가 불분명한 주소를 삭제하지 않는다.
+
+```sh
+/sbin/ifconfig lo0 inet | grep -F 'inet 192.0.2.123 '
+```
+
+## 문제를 보고할 때
+
+macOS 버전·칩 종류, 실행 방식, 재현 순서, 기대 결과와 실제 결과를 기록한다. 실제 설정 파일이나 복원 기록을 첨부하지 않는다. 스크린샷과 로그에서 토큰, 사내 주소, 계정 이름을 가리고 재현에는 가상 데이터를 사용한다.
