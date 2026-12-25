@@ -237,6 +237,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.querySelector('output').innerText.includes('저장했습니다')",
             );
             wait(&panel, "document.querySelectorAll('.toggle').length===2 && document.querySelector('.summary.keychain .name')?.textContent==='Vault' && document.querySelector('.summary.keychain .state').textContent==='등록됨' && !document.body.innerText.includes('API_TOKEN') && !document.querySelector('.summary button')");
+            check_keychain_draft(&dir, &editor, &panel);
             click(&editor, ".unregister");
             wait(
                     &editor,
@@ -599,4 +600,70 @@ fn check_authorization_wait(
     wait(panel, "!document.querySelector('main').inert && document.querySelector('output').textContent.includes('변경 실패')");
     assert_eq!(std::fs::read(dir.join("mock-hosts")).unwrap(), before);
     println!("PASS: mock auth, 4 TCP round trips {tcp:?}, 32 snapshot replies in two windows {probes:?}, busy quit, cancellation and queued change");
+}
+
+fn check_keychain_draft(dir: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) {
+    let flag = dir.join("mock-vault");
+    let notify = || tauri::Emitter::emit(editor.app_handle(), "changed", ()).unwrap();
+    click(editor, ".add-secret");
+    eval(
+        editor,
+        "document.querySelector('.secret:last-child input').value='OLD_KEY';true",
+    );
+    click(editor, ".primary");
+    wait(editor,"document.querySelector('.secret:last-child .register')!==null && !document.querySelector('main').inert");
+    click(editor, ".secret:last-child > button:last-child");
+    click(editor, ".add-secret");
+    eval(
+        editor,
+        r#"document.querySelector('.title input').value='Editing'; document.querySelector('.secret:last-child input').value='NEW_KEY';document.querySelector('.title input').dispatchEvent(new Event('input',{bubbles:true}));true"#,
+    );
+    let draft="document.querySelector('.title input').value==='Editing' && document.querySelectorAll('.secret').length===2 && document.querySelector('.secret:last-child input').value==='NEW_KEY'";
+    std::fs::write(&flag, "missing").unwrap();
+    notify();
+    wait(editor,"document.querySelector('.secret').innerText.includes('항목 없음') && !!document.querySelector('.secret .register') && !document.querySelector('.secret details')");
+    assert_eq!(eval(editor, draft), "true", "lost draft on missing");
+    click(editor, ".secret .register");
+    wait(
+        editor,
+        "document.querySelector('output').innerText.includes('먼저 저장')",
+    );
+    std::fs::write(&flag, "unknown").unwrap();
+    notify();
+    wait(editor,"document.querySelector('.secret').innerText.includes('확인 불가') && !document.querySelector('.secret:first-child button, .secret details')");
+    assert_eq!(eval(editor, draft), "true");
+    editor.close().unwrap();
+    check_dock(editor, false);
+    wait(editor, "!document.hasFocus()");
+    std::fs::remove_file(flag).unwrap();
+    click(panel, "#manage");
+    wait(editor,"document.hasFocus() && !!document.querySelector('.secret .replace') && document.querySelector('.secret details input:last-of-type').value.length===64");
+    assert_eq!(eval(editor, draft), "true");
+    click(editor, "#home");
+    wait(editor, "!!document.querySelector('dialog[open]')");
+    click(editor, "dialog button");
+    assert_eq!(eval(editor, draft), "true");
+    click(editor, ".primary");
+    wait(
+        panel,
+        "document.querySelector('.summary.keychain .name').textContent==='Editing'",
+    );
+    wait(editor,"document.querySelector('.secret:last-child input').value==='NEW_KEY' && !!document.querySelector('.secret:last-child .register')");
+    click(editor, ".secret:last-child > button:last-child");
+    eval(
+        editor,
+        "document.querySelector('.title input').value='Vault';true",
+    );
+    click(editor, ".primary");
+    wait(
+        panel,
+        "document.querySelector('.summary.keychain .name').textContent==='Vault'",
+    );
+    eval(editor,"document.querySelector('.title input').value='Discard';document.querySelector('.title input').dispatchEvent(new Event('input',{bubbles:true}));true");
+    click(editor, "#home");
+    click(editor, "dialog .danger");
+    wait(editor, "!!document.querySelector('.dashboard')");
+    click(editor, "nav .keychain .pick");
+    wait(editor,"document.querySelector('.title input')?.value==='Vault' && !!document.querySelector('.unregister')");
+    println!("PASS: live Keychain updates, draft name and rows, reopen, save and discard");
 }
