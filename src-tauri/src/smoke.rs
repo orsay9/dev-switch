@@ -84,6 +84,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.hasFocus() && !document.querySelector('#zsh').hidden",
             );
             check_dock(&editor, true);
+            assert!(!panel.is_visible().unwrap() && panel_presented(&panel, false));
             if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "restart" {
                 wait(&editor,"Array.from(document.querySelectorAll('.open-set .name'),n=>n.textContent).join('|')==='Local API|Session|VIP|Vault' && document.querySelector('#count').textContent==='1개 켜짐'");
                 wait(&panel, "document.querySelector('.toggle[aria-label=\"Local API\"]')?.getAttribute('aria-checked')==='true' && document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='false'");
@@ -300,7 +301,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.querySelector('.pair textarea')?.readOnly",
             );
             click(&editor, "#home");
-            assert!(!panel.is_visible().unwrap());
+            assert!(!panel.is_visible().unwrap() && panel_presented(&panel, false));
             click(&editor, ".reorder");
             eval(
                 &editor,
@@ -481,14 +482,46 @@ fn wait(window: &WebviewWindow, js: &str) {
     }
 }
 fn click(window: &WebviewWindow, selector: &str) {
-    wait(window, "!document.querySelector('main').inert");
+    // 두 창의 갱신 순서는 정해져 있지 않다. 대상 행이 렌더링된 뒤 한 번만 클릭한다.
+    wait(
+        window,
+        &format!("!document.querySelector('main').inert && !!document.querySelector('{selector}')"),
+    );
     assert_eq!(
         eval(
             window,
             &format!("document.querySelector('{selector}').click();true")
         ),
-        "true"
+        "true",
+        "click: {selector}"
     );
+}
+
+// 다른 Space에 있는 창도 Tauri에서는 visible, focused가 모두 true일 수 있다.
+fn panel_presented(panel: &WebviewWindow, open: bool) -> bool {
+    use objc2_app_kit::{NSWindow, NSWindowOcclusionState};
+
+    let (tx, rx) = mpsc::channel();
+    let handle = panel.clone();
+    panel
+        .run_on_main_thread(move || {
+            // SAFETY: 메인 스레드에서 현재 전환 창의 NSWindow를 잠시 조회한다.
+            let window = unsafe { &*handle.ns_window().unwrap().cast::<NSWindow>() };
+            let ready = if open {
+                window.isOnActiveSpace()
+                    && window
+                        .occlusionState()
+                        .contains(NSWindowOcclusionState::Visible)
+                    && window
+                        .parentWindow()
+                        .is_some_and(|p| p.isVisible() && p.ignoresMouseEvents())
+            } else {
+                window.parentWindow().is_none()
+            };
+            let _ = tx.send(ready);
+        })
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(3)).unwrap()
 }
 
 // 합성 이벤트는 앱 자신의 상태 막대 창으로만 전달한다. 전역 마우스는 이동하지 않는다.
@@ -496,6 +529,8 @@ fn tray_click(panel: &WebviewWindow, open: bool) {
     use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
     use objc2_foundation::{MainThreadMarker, NSPoint};
     let tray = panel.app_handle().tray_by_id("devswitch").unwrap();
+    // 포커스가 바뀌면 다른 모니터의 상태 항목이 반환될 수 있다. 클릭 시점을 기준으로 한다.
+    let rect = tray.rect().unwrap().unwrap();
     tray.with_inner_tray_icon(|inner| {
         let mtm = MainThreadMarker::new().unwrap();
         let item = inner.ns_status_item().unwrap();
@@ -511,18 +546,21 @@ fn tray_click(panel: &WebviewWindow, open: bool) {
         }
     }).unwrap();
     let start = Instant::now();
-    while panel.is_visible().unwrap() != open || (open && !panel.is_focused().unwrap()) {
+    while panel.is_visible().unwrap() != open
+        || (open && !panel.is_focused().unwrap())
+        || !panel_presented(panel, open)
+    {
         assert!(
             start.elapsed() < Duration::from_secs(3),
-            "tray click: expected open={open}, visible={}, focused={}",
+            "tray click: expected open={open}, visible={}, focused={}, presentation ready={}",
             panel.is_visible().unwrap(),
-            panel.is_focused().unwrap()
+            panel.is_focused().unwrap(),
+            panel_presented(panel, open)
         );
         thread::sleep(Duration::from_millis(50));
     }
     if open {
         let scale = panel.scale_factor().unwrap();
-        let rect = tray.rect().unwrap().unwrap();
         let pos = rect.position.to_physical::<i32>(scale);
         let size = rect.size.to_physical::<i32>(scale);
         let origin = panel.outer_position().unwrap();

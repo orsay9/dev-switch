@@ -164,9 +164,7 @@ fn manage(app: AppHandle) -> Result<()> {
     let manager = app
         .get_webview_window("manager")
         .ok_or("설정 창이 없습니다.")?;
-    if let Some(panel) = app.get_webview_window("switcher") {
-        let _ = panel.hide();
-    }
+    hide_panel(app.clone());
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Regular)
         .map_err(|_| "Dock 표시 실패")?;
@@ -180,7 +178,7 @@ fn manage(app: AppHandle) -> Result<()> {
 #[tauri::command]
 fn hide_panel(app: AppHandle) {
     if let Some(panel) = app.get_webview_window("switcher") {
-        let _ = panel.hide();
+        let _ = tray::hide(&panel);
     }
 }
 
@@ -238,7 +236,9 @@ fn main() {
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                if window.hide().is_ok() && window.label() == "manager" {
+                if window.label() == "switcher" {
+                    hide_panel(window.app_handle().clone());
+                } else if window.hide().is_ok() && window.label() == "manager" {
                     #[cfg(target_os = "macos")]
                     let _ = window
                         .app_handle()
@@ -246,7 +246,7 @@ fn main() {
                 }
             }
             WindowEvent::Focused(false) if window.label() == "switcher" => {
-                let _ = window.hide();
+                hide_panel(window.app_handle().clone());
             }
             WindowEvent::Focused(true) => {
                 let _ = window.emit_to(window.label(), "changed", ());
