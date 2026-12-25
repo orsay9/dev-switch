@@ -69,16 +69,31 @@ fn place(panel: &WebviewWindow, rect: tauri::Rect) -> tauri::Result<()> {
     panel.set_position(LogicalPosition::new(x, y))
 }
 
+#[cfg(target_os = "macos")]
+mod space;
+
+pub fn hide(panel: &WebviewWindow) -> tauri::Result<()> {
+    let result = panel.hide();
+    #[cfg(target_os = "macos")]
+    space::detach();
+    result
+}
+
 fn toggle(panel: &WebviewWindow, rect: tauri::Rect) -> tauri::Result<()> {
     if panel.is_visible()? {
-        return panel.hide();
+        return hide(panel);
     }
     if let Err(error) = place(panel, rect) {
         eprintln!("전환 창 위치 지정 실패: {error}");
         let _ = panel.center();
     }
-    panel.show()?;
-    panel.set_focus()
+    #[cfg(target_os = "macos")]
+    space::attach(panel)?;
+    if let Err(error) = panel.show().and_then(|_| panel.set_focus()) {
+        let _ = hide(panel);
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub fn install(app: &tauri::App) -> tauri::Result<()> {

@@ -89,7 +89,9 @@ flowchart TD
 
 앱 시작 시 관리 창만 열고 개별 세트를 자동으로 선택하지 않는다. 대시보드는 같은 상태 조회 결과에서 목록과 집계를 만들며 전환 요청은 메뉴와 같은 경로로 처리한다. 관리 창을 닫으면 WebView를 유지한 채 숨기고 macOS 활성화 정책을 Accessory로 전환한다. 메뉴의 설정 관리와 macOS 재열기 이벤트는 같은 창을 Regular로 복귀시킨다. 전환 창을 여닫는 것만으로는 Dock 표시를 바꾸지 않는다.
 
-왼쪽 클릭에 전환 창을 연결하고 클릭 이벤트의 아이콘 중심과 모니터 경계를 물리 픽셀로 비교한 뒤 해당 배율의 논리 좌표로 창을 배치한다. 화면 조회나 위치 지정에 실패해도 가운데 배치를 시도하고 창은 연다. 기본 창은 제목 표시줄 없이 작게 구성한다. 포커스가 빠질 때 숨기되 인증 창이 뜬다고 적용 자체를 취소하지 않는다. Tauri 창과 AppKit의 `NSPopover`는 동작이 다르므로 여러 모니터와 전체 화면에서 확인한다.
+왼쪽 클릭에 전환 창을 연결하고 클릭 이벤트의 아이콘 중심과 모니터 경계를 물리 픽셀로 비교한 뒤 해당 배율의 논리 좌표로 창을 배치한다. 화면 조회나 위치 지정에 실패해도 가운데 배치를 시도하고 창은 연다. 포커스가 빠질 때 숨기되 인증 창이 뜬다고 적용 자체를 취소하지 않는다.
+
+macOS의 창 순서와 Space는 별개다. 다른 앱이 전체 화면일 때 일반 창은 포커스를 얻어도 별도 Space에 남을 수 있다. [전환 창 표시](../src-tauri/src/tray/space.rs)는 클릭한 위치에 투명한 비활성화 패널(`NSPanel`)을 만들고 기존 Tauri 전환 창을 그 위에 자식 창으로 연결한다. 부모는 마우스 입력을 받지 않는다. [전체 화면 보조 창](https://developer.apple.com/documentation/appkit/nswindow/collectionbehavior-swift.struct/fullscreenauxiliary)으로 지정하고 macOS 13부터는 [다른 앱의 전체 화면 공간에 참여](https://developer.apple.com/documentation/appkit/nswindow/collectionbehavior-swift.struct/canjoinallapplications)하도록 설정한다. 부모는 메인 스레드에서만 소유하고 전환 창을 숨기면 분리해 해제한다. 관리 창의 Space 설정은 유지한다.
 
 ### Hosts
 
