@@ -83,6 +83,15 @@ impl Vault {
         #[cfg(any(test, feature = "smoke"))]
         {
             let _ = (key, Operation::Status);
+            #[cfg(feature = "smoke")]
+            if let Some(dir) = std::env::var_os("DEVSWITCH_SMOKE_DIR") {
+                let path = std::path::PathBuf::from(dir).join("mock-vault");
+                match std::fs::read_to_string(path).as_deref() {
+                    Ok("missing") => return Ok(false),
+                    Ok("unknown") => return Err(ERROR.into()),
+                    _ => {}
+                }
+            }
             if self.denied {
                 return Err(ERROR.into());
             }
