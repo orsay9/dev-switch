@@ -2,7 +2,7 @@
 #[cfg(all(debug_assertions, not(any(test, feature = "smoke"))))]
 pub mod verify;
 use crate::{
-    config::{Data, Result, Set},
+    config::{Result, Set, Vip},
     hosts::writer::Helper,
 };
 use std::{
@@ -30,33 +30,29 @@ pub struct Plan {
 }
 impl Plan {
     pub fn new(set: &Set) -> Result<Self> {
-        set.entries()?;
-        let Data::Proxy {
-            all_programs: true,
-            vip,
-            port,
-            target,
-            ..
-        } = &set.data
-        else {
+        let rule = set.proxy_rule()?;
+        if rule.program.is_some() {
             return Err("이전 프로그램 한정 규칙은 저장만 가능합니다.".into());
+        }
+        let Vip::Ip(IpAddr::V4(ip)) = rule.vip else {
+            return Err(
+                "원본은 숫자 IPv4 VIP만 전환할 수 있습니다. 도메인과 IPv6 원본은 저장 전용입니다."
+                    .into(),
+            );
         };
-        let ip = vip.parse::<Ipv4Addr>().map_err(|_| {
-            "원본은 숫자 IPv4 VIP만 전환할 수 있습니다. 도메인과 IPv6 원본은 저장 전용입니다."
-        })?;
         if matches!(ip.octets()[0], 0 | 127 | 224..=255)
             || ip.is_link_local()
-            || target.ip().to_canonical() == IpAddr::V4(ip)
+            || rule.target.ip() == IpAddr::V4(ip)
         {
             return Err("루프백·예약 주소 또는 대상과 같은 VIP는 사용할 수 없습니다.".into());
         }
-        if *port < 1024 {
+        if rule.port < 1024 {
             return Err("일반 권한으로 수신할 원본 포트는 1024 이상이어야 합니다.".into());
         }
         Ok(Self {
             ip,
-            port: *port,
-            target: SocketAddr::new(target.ip().to_canonical(), target.port()),
+            port: rule.port,
+            target: rule.target,
         })
     }
 }
@@ -364,6 +360,7 @@ fn listen(plan: Plan) -> io::Result<tauri::async_runtime::JoinHandle<()>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Data;
 
     #[test]
     fn timeout_invalidates_connection_before_late_reply() {

@@ -106,35 +106,39 @@ fn check_plain(set: &Set) -> Result<()> {
     Ok(())
 }
 
-fn entries(set: &Set) -> Result<BTreeMap<String, String>> {
-    if set.locked() || !matches!(set.data, Data::Environment { .. }) {
-        return Err("Mac 세션은 일반 환경변수만 지원합니다.".into());
+fn check_variable_name(key: &str) -> Result<()> {
+    let upper = key.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "PATH"
+            | "HOME"
+            | "SHELL"
+            | "USER"
+            | "TMPDIR"
+            | "ENV"
+            | "BASH_ENV"
+            | "ZDOTDIR"
+            | "JAVA_TOOL_OPTIONS"
+            | "JDK_JAVA_OPTIONS"
+            | "_JAVA_OPTIONS"
+            | "NODE_OPTIONS"
+    ) || upper.starts_with("DYLD_")
+    {
+        return Err(format!(
+            "{key} · 실행 환경을 변경하는 키는 지원하지 않습니다."
+        ));
     }
+    Ok(())
+}
+
+fn plain_variables(set: &Set) -> Result<BTreeMap<String, String>> {
     let mut vars = BTreeMap::new();
-    for (label, value) in set.entries()? {
-        let key = label.strip_prefix("env:").ok_or("환경변수만 지원합니다.")?;
-        let upper = key.to_ascii_uppercase();
-        if matches!(
-            upper.as_str(),
-            "PATH"
-                | "HOME"
-                | "SHELL"
-                | "USER"
-                | "TMPDIR"
-                | "ENV"
-                | "BASH_ENV"
-                | "ZDOTDIR"
-                | "JAVA_TOOL_OPTIONS"
-                | "JDK_JAVA_OPTIONS"
-                | "_JAVA_OPTIONS"
-                | "NODE_OPTIONS"
-        ) || upper.starts_with("DYLD_")
-        {
-            return Err(format!(
-                "{key} · 실행 환경을 변경하는 키는 지원하지 않습니다."
-            ));
-        }
-        vars.insert(key.into(), value);
+    for (key, variable) in set.variables()? {
+        let crate::config::Variable::Plain { value, .. } = variable else {
+            return Err("Mac 세션은 일반 환경변수만 지원합니다.".into());
+        };
+        check_variable_name(key)?;
+        vars.insert(key.into(), value.clone());
     }
     Ok(vars)
 }
@@ -221,7 +225,7 @@ impl<E: Environment> Session<E> {
         let journal = read_journal(&path)?;
         let mut owned = HashSet::new();
         for (id, records) in &journal {
-            let vars = entries(
+            let vars = plain_variables(
                 config
                     .sets
                     .iter()
@@ -438,7 +442,7 @@ impl<E: Environment> Session<E> {
                     };
                     issues.push(format!("{key}: {reason}"));
                 }
-                if records.len() != entries(set)?.len() {
+                if records.len() != plain_variables(set)?.len() {
                     issues.push("일부만 적용됨".into());
                 }
             }
@@ -553,7 +557,7 @@ impl<E: Environment> Session<E> {
     fn enable(&mut self, id: &str) -> Result<()> {
         check_plain(self.find(id)?)?;
         let session = self.env.session()?;
-        let vars = entries(self.find(id)?)?;
+        let vars = plain_variables(self.find(id)?)?;
         if let Some(records) = self.journal.get(id) {
             let matches = records.len() == vars.len()
                 && records.iter().all(|(key, r)| {

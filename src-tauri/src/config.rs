@@ -26,10 +26,6 @@ pub(crate) fn read_state(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub type Entries = BTreeMap<String, String>;
-#[cfg(test)]
-const SAMPLE: &str = include_str!("switching/fixture.json");
-
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -84,120 +80,145 @@ pub enum Variable {
     },
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Vip {
+    Ip(IpAddr),
+    Domain(String),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ProxyRule<'a> {
+    pub program: Option<&'a str>,
+    pub vip: Vip,
+    pub port: u16,
+    pub target: std::net::SocketAddr,
+}
+
 impl Set {
     pub fn locked(&self) -> bool {
         matches!(&self.data, Data::Environment{variables} if variables.iter().any(|v| matches!(v,Variable::Keychain{..})))
     }
 
-    pub fn entries(&self) -> Result<Entries> {
-        let mut entries = Entries::new();
-        match &self.data {
-            Data::Proxy {
-                all_programs,
-                program,
-                vip,
-                port,
-                target,
-            } => {
-                if (*all_programs && !program.is_empty())
-                    || (!all_programs && program.trim().is_empty())
-                    || program.contains(['*', '?', '/', ':'])
-                    || program.chars().any(char::is_control)
-                {
-                    return Err("대상 프로그램의 정확한 서명 식별자를 입력하세요.".into());
-                }
-                if *port == 0 || target.port() == 0 {
-                    return Err("포트는 1~65535입니다.".into());
-                }
-                let dest = target.ip().to_canonical();
-                if !unicast(dest) {
-                    return Err("대상은 단일 호스트 IP로 지정하세요.".into());
-                }
-                let host = if let Ok(ip) = vip.parse::<IpAddr>() {
-                    let ip = ip.to_canonical();
-                    if !unicast(ip) || (ip == dest && *port == target.port()) {
-                        return Err("원본 VIP와 대상 주소를 확인하세요.".into());
-                    }
-                    ip.to_string()
-                } else {
-                    hostname(vip).ok_or("원본 VIP는 IP 또는 도메인으로 입력하세요.")?
-                };
-                let scope = if *all_programs { "*" } else { program.as_str() };
-                entries.insert(format!("proxy:{scope}:{host}:{port}"), target.to_string());
+    pub fn proxy_rule(&self) -> Result<ProxyRule<'_>> {
+        let Data::Proxy {
+            all_programs,
+            program,
+            vip,
+            port,
+            target,
+        } = &self.data
+        else {
+            return Err("이전 프로그램 한정 규칙은 저장만 가능합니다.".into());
+        };
+        if (*all_programs && !program.is_empty())
+            || (!all_programs && program.trim().is_empty())
+            || program.contains(['*', '?', '/', ':'])
+            || program.chars().any(char::is_control)
+        {
+            return Err("대상 프로그램의 정확한 서명 식별자를 입력하세요.".into());
+        }
+        if *port == 0 || target.port() == 0 {
+            return Err("포트는 1~65535입니다.".into());
+        }
+        let dest = target.ip().to_canonical();
+        if !unicast(dest) {
+            return Err("대상은 단일 호스트 IP로 지정하세요.".into());
+        }
+        let vip = if let Ok(ip) = vip.parse::<IpAddr>() {
+            let canonical = ip.to_canonical();
+            if !unicast(canonical) || (canonical == dest && *port == target.port()) {
+                return Err("원본 VIP와 대상 주소를 확인하세요.".into());
             }
-            Data::RetiredTcp { .. } => return Err("지원이 종료된 설정입니다.".into()),
-            Data::Environment { variables } => {
-                for variable in variables {
-                    let (key, value) = match variable {
-                        Variable::Plain { key, value } => (key, value.as_str()),
-                        Variable::Keychain { key, secret_ref } if !secret_ref.is_empty() => {
-                            (key, "")
-                        }
-                        _ => return Err("인증 정보 참조가 없습니다.".into()),
-                    };
-                    if key.is_empty()
-                        || !key.bytes().enumerate().all(|(i, c)| {
-                            c == b'_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
-                        })
-                        || value.contains('\0')
-                    {
-                        return Err("변수 이름은 영문 또는 _로 시작하고 영숫자와 _만 허용합니다. NUL은 사용할 수 없습니다.".into());
-                    }
-                    if entries.insert(format!("env:{key}"), value.into()).is_some() {
-                        return Err("환경변수 키가 중복됩니다.".into());
-                    }
-                }
+            // IPv4로 매핑된 IPv6 원본도 저장 전용이다.
+            Vip::Ip(ip)
+        } else {
+            Vip::Domain(hostname(vip).ok_or("원본 VIP는 IP 또는 도메인으로 입력하세요.")?)
+        };
+        Ok(ProxyRule {
+            program: (!all_programs).then_some(program.as_str()),
+            vip,
+            port: *port,
+            target: std::net::SocketAddr::new(dest, target.port()),
+        })
+    }
+
+    pub fn variables(&self) -> Result<BTreeMap<&str, &Variable>> {
+        let Data::Environment { variables } = &self.data else {
+            return Err("Mac 세션은 일반 환경변수만 지원합니다.".into());
+        };
+        let mut entries = BTreeMap::new();
+        for variable in variables {
+            let (key, value) = match variable {
+                Variable::Plain { key, value } => (key, value.as_str()),
+                Variable::Keychain { key, secret_ref } if !secret_ref.is_empty() => (key, ""),
+                _ => return Err("인증 정보 참조가 없습니다.".into()),
+            };
+            if key.is_empty()
+                || !key.bytes().enumerate().all(|(i, c)| {
+                    c == b'_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
+                })
+                || value.contains('\0')
+            {
+                return Err("변수 이름은 영문 또는 _로 시작하고 영숫자와 _만 허용합니다. NUL은 사용할 수 없습니다.".into());
             }
-            Data::Hosts { content } => {
-                for (i, line) in content.lines().enumerate() {
-                    let error = |reason: &str| format!("{}행: {reason}", i + 1);
-                    if line.contains('\r')
-                        || line
-                            .split('#')
-                            .next()
-                            .unwrap()
-                            .chars()
-                            .any(|c| c.is_whitespace() && !matches!(c, ' ' | '\t'))
-                    {
-                        return Err(error(
-                            "공백과 탭으로 구분하고 LF 또는 CRLF로 줄을 바꾸세요.",
-                        ));
-                    }
-                    let normalized = line
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .to_ascii_uppercase();
-                    if normalized.contains("BEGIN DEVSWITCH")
-                        || normalized.contains("END DEVSWITCH")
-                        || line.contains('\0')
-                    {
-                        return Err(error("관리 마커와 NUL은 허용하지 않습니다."));
-                    }
-                    let mut fields = line
-                        .split('#')
-                        .next()
-                        .unwrap_or_default()
-                        .split_whitespace();
-                    let Some(address) = fields.next() else {
-                        continue;
-                    };
-                    let ip = address
-                        .parse::<IpAddr>()
-                        .map_err(|_| error("IP 주소를 확인하세요."))?;
-                    if fields.clone().next().is_none() {
-                        return Err(error("호스트 이름이 필요합니다."));
-                    }
-                    for alias in fields {
-                        let name =
-                            hostname(alias).ok_or_else(|| error("호스트 이름을 확인하세요."))?;
-                        if entries
-                            .insert(format!("host:{name}"), ip.to_string())
-                            .is_some()
-                        {
-                            return Err(error("중복된 호스트 이름입니다."));
-                        }
-                    }
+            if entries.insert(key.as_str(), variable).is_some() {
+                return Err("환경변수 키가 중복됩니다.".into());
+            }
+        }
+        if entries.is_empty() {
+            return Err("항목을 하나 이상 입력하세요.".into());
+        }
+        Ok(entries)
+    }
+
+    pub fn host_aliases(&self) -> Result<BTreeMap<String, IpAddr>> {
+        let Data::Hosts { content } = &self.data else {
+            return Err("Hosts 세트를 선택하세요.".into());
+        };
+        let mut entries = BTreeMap::new();
+        for (i, line) in content.lines().enumerate() {
+            let error = |reason: &str| format!("{}행: {reason}", i + 1);
+            if line.contains('\r')
+                || line
+                    .split('#')
+                    .next()
+                    .unwrap()
+                    .chars()
+                    .any(|c| c.is_whitespace() && !matches!(c, ' ' | '\t'))
+            {
+                return Err(error(
+                    "공백과 탭으로 구분하고 LF 또는 CRLF로 줄을 바꾸세요.",
+                ));
+            }
+            let normalized = line
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_uppercase();
+            if normalized.contains("BEGIN DEVSWITCH")
+                || normalized.contains("END DEVSWITCH")
+                || line.contains('\0')
+            {
+                return Err(error("관리 마커와 NUL은 허용하지 않습니다."));
+            }
+            let mut fields = line
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .split_whitespace();
+            let Some(address) = fields.next() else {
+                continue;
+            };
+            let ip = address
+                .parse::<IpAddr>()
+                .map_err(|_| error("IP 주소를 확인하세요."))?;
+            if fields.clone().next().is_none() {
+                return Err(error("호스트 이름이 필요합니다."));
+            }
+            for alias in fields {
+                let name = hostname(alias).ok_or_else(|| error("호스트 이름을 확인하세요."))?;
+                if entries.insert(name, ip).is_some() {
+                    return Err(error("중복된 호스트 이름입니다."));
                 }
             }
         }
@@ -256,22 +277,6 @@ impl Config {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub fn load(path: &Path) -> Result<Self> {
-        let raw = match fs::read_to_string(path) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let sample = Self::parse(SAMPLE)?;
-                sample.store(path)?;
-                return Ok(sample);
-            }
-            Err(_) => {
-                return Err("데모 설정을 읽지 못했습니다. 파일 접근 권한을 확인하세요.".into())
-            }
-        };
-        Self::parse(&raw)
-    }
-
     pub fn read(path: &Path) -> std::io::Result<Self> {
         let raw = read_state(path)?;
         let text = std::str::from_utf8(&raw).map_err(|_| std::io::ErrorKind::InvalidData)?;
@@ -297,8 +302,17 @@ impl Config {
             if set.name.trim().is_empty() {
                 return Err("세트 이름을 입력하세요.".into());
             }
-            if !matches!(set.data, Data::RetiredTcp { .. }) {
-                set.entries()?;
+            match set.data {
+                Data::Proxy { .. } => {
+                    set.proxy_rule()?;
+                }
+                Data::Environment { .. } => {
+                    set.variables()?;
+                }
+                Data::Hosts { .. } => {
+                    set.host_aliases()?;
+                }
+                Data::RetiredTcp { .. } => {}
             }
         }
         Ok(())

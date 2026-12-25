@@ -117,20 +117,13 @@ impl Vault {
 }
 
 pub(super) fn validate(set: &Set) -> Result<()> {
-    if !set.locked() {
-        return entries(set).map(|_| ());
-    }
-    set.entries()?;
-    for (key, r) in secrets(set) {
-        if r != EMPTY {
-            account(&set.id, key, r)?;
-        }
-    }
-    let mut plain = set.clone();
-    if let Data::Environment { variables } = &mut plain.data {
-        variables.retain(|v| matches!(v, Variable::Plain { .. }));
-        if !variables.is_empty() {
-            entries(&plain)?;
+    for (key, variable) in set.variables()? {
+        match variable {
+            Variable::Keychain { secret_ref, .. } if secret_ref != EMPTY => {
+                account(&set.id, key, secret_ref)?;
+            }
+            Variable::Plain { .. } => check_variable_name(key)?,
+            _ => {}
         }
     }
     Ok(())
