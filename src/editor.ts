@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { locked, type Change, type Perform, type Row, type Secret, type Variable } from "./types";
 import { button, confirmAction, element, input, kinds, readOnly, toggleFor } from "./dom";
 import { addSecret } from "./keychain";
@@ -104,12 +105,38 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
     });
     remove.ariaLabel = "변수 삭제";
     const name = input("변수 이름", v?.key ?? "");
-    if (v?.redacted) {
-      pair.classList.add("redacted");
+    const value = element("textarea");
+    value.rows = 1;
+    value.spellcheck = false;
+    value.autocomplete = "off";
+    value.placeholder = "일반 값";
+    value.setAttribute("aria-label", "일반 값");
+    if (v && row) {
       name.readOnly = true;
-      pair.append(name, element("span", "민감한 값 숨김", "warning"), remove);
+      const reveal = button("값 보기", async () => {
+        reveal.disabled = true;
+        try {
+          const original = await invoke<string>("plain_value", { id: row.id, key: v.key });
+          if (!pair.isConnected) return;
+          // textarea는 줄바꿈을 LF로 바꾼다. 수정하지 않은 원문은 그대로 보존한다.
+          value.defaultValue = original;
+          value.rows = Math.min(5, value.value.split("\n").length);
+          name.readOnly = false;
+          value.readOnly = name.disabled;
+          const hide = button("숨기기", () => {
+            value.hidden = !value.hidden;
+            hide.textContent = value.hidden ? "값 보기" : "숨기기";
+          }, "plain-visibility");
+          reveal.replaceWith(value, hide);
+          value.focus();
+        } catch {
+          output.textContent = "일반 값을 불러오지 못했습니다. 설정 파일과 권한을 확인하세요.";
+          reveal.disabled = false;
+        }
+      }, "reveal-plain plain-visibility");
+      pair.append(name, reveal, remove);
     } else {
-      pair.append(name, input("일반 값", v?.value ?? ""), remove);
+      pair.append(name, value, remove);
     }
     vars.append(pair);
   }
@@ -135,7 +162,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
       help.textContent = "Mac 전체에 적용 · 첫 변경 시 관리자 인증이 필요합니다.";
       fields.replaceChildren(hosts);
     } else {
-      help.textContent = "새로 실행하는 앱에 적용됩니다. 값은 평문으로 저장되니 비밀키는 Keychain을 사용하세요.";
+      help.textContent = "새로 실행하는 앱에 적용됩니다. 값은 설정·복원 파일에 평문으로 저장되고 실행 명령의 인자에 노출될 수 있습니다. 비밀번호와 토큰은 Keychain 보관을 권장합니다.";
       fields.replaceChildren(vars, button("＋ 변수 추가", () => {
         addVar();
         draft.dirty = true;
@@ -156,17 +183,17 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
       output.textContent = "주소와 포트를 각각 입력하세요. 포트는 1~65535, IPv6는 대괄호 없이 입력하세요.";
       return;
     }
-    if (vars.querySelector(".redacted")) {
-      output.textContent = "숨긴 항목을 삭제한 뒤 저장하세요. 기존 값은 변경하지 않았습니다.";
-      return;
-    }
     const variables = Array.from(
       (kind.value === "keychain" && !row ? keys : vars).querySelectorAll(".pair"),
       (pair) => {
-        const [key, value] = pair.querySelectorAll("input");
+        const key = pair.querySelector("input")!.value;
         if (pair.classList.contains("secret"))
-          return { source: "keychain", key: key!.value, secretRef: "" };
-        return { source: "plain", key: key!.value, value: value!.value };
+          return { source: "keychain", key, secretRef: "" };
+        const field = pair.querySelector("textarea");
+        if (!field) return { source: "keepPlain", key };
+        const original = field.defaultValue;
+        const value = original.replace(/\r\n?/g, "\n") === field.value ? original : field.value;
+        return { source: "plain", key, value };
       },
     );
     const original = row?.data;
@@ -210,7 +237,15 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
 
 function updateStatus(article: HTMLElement, row: Row, { switchSet, change }: Actions) {
   const protectedSet = row.editLocked ?? row.enabled;
-  article.querySelector("fieldset")!.disabled = protectedSet;
+  const fields = article.querySelector("fieldset")!;
+  if (row.kind === "environment" && !locked(row)) {
+    // 활성 세트에서도 저장된 값은 확인하고 다시 숨길 수 있다.
+    for (const control of fields.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button:not(.plain-visibility)"))
+      control.disabled = protectedSet;
+    for (const value of fields.querySelectorAll("textarea")) value.readOnly = protectedSet;
+  } else {
+    fields.disabled = protectedSet;
+  }
   article.querySelector<HTMLButtonElement>(".danger")!.disabled = protectedSet;
   const title = article.querySelector(".title")!;
   title.querySelector(".toggle")?.remove();

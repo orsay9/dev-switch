@@ -108,9 +108,6 @@ impl<E: Environment> Session<E> {
                     issues.push("일부만 적용됨".into());
                 }
             }
-            if check_plain(set).is_err() {
-                issues.push("숨긴 평문 항목이 있습니다. 적용 중이면 먼저 복원한 뒤 해당 행을 삭제하고 Keychain에 등록하세요.".into());
-            }
             let message = if set.locked() && issues.is_empty() {
                 Some("Keychain 관리 전용입니다. 일반 변수는 별도 세트에서 전환하세요.".into())
             } else if issues.is_empty() {

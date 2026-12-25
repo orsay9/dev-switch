@@ -239,13 +239,21 @@ fn never_restore_into_new_login_or_after_unconfirmed_write() {
 }
 
 #[test]
-fn reject_secrets_and_invalid_hosts_before_saving() {
+fn reject_execution_controls_and_invalid_hosts_before_saving() {
     let (_dir, mut s) = fixture();
     for k in [
-        "MY_API_TOKEN",
-        "SERVICE_PASSWORD",
-        "API_KEY",
         "PATH",
+        "home",
+        "SHELL",
+        "USER",
+        "TMPDIR",
+        "ENV",
+        "BASH_ENV",
+        "ZDOTDIR",
+        "JAVA_TOOL_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "_JAVA_OPTIONS",
+        "NODE_OPTIONS",
         "DYLD_INSERT_LIBRARIES",
     ] {
         assert!(s.edit("".into(), Some(set("bad", &[(k, "fake")]))).is_err());
@@ -801,30 +809,115 @@ fn session_directory_is_private_and_rejects_links_and_duplicate_instances() {
 }
 
 #[test]
-fn sensitive_drafts_do_not_reach_files_errors_or_environment() {
+fn explicit_plain_variables_round_trip_without_name_or_content_filters() {
     let (dir, mut s) = fixture();
-    let path = dir.path().join("config.json");
-    let original = fs::read(&path).unwrap();
-    for (key, value) in [
+    let items = [
+        ("DB_PASSWORD", "example-only"),
+        ("JWT_TOKEN_EXPIRATION", "3600"),
+        ("GOOGLE_APPLICATION_CREDENTIALS", "/example/account.json"),
+        ("AWS_ACCESS_KEY_ID", "sample-id"),
         ("apiKey", "placeholder"),
-        ("DB_PWD", "placeholder"),
-        ("AWS_ACCESS_KEY_ID", "placeholder"),
-        ("HEADER", "Bearer placeholder"),
+        ("DB_PWD", "test-only"),
+        ("HEADER", "Bearer simulated-only-42"),
         ("URL", "https://user:placeholder@example.test"),
-        ("CERT", "-----BEGIN PRIVATE KEY-----"),
-    ] {
-        let error = s
-            .edit("".into(), Some(set("bad", &[(key, value)])))
-            .unwrap_err();
-        assert!(!error.contains(value) && !error.contains(key));
-        assert_eq!(fs::read(&path).unwrap(), original);
+        (
+            "CERT",
+            "-----BEGIN PRIVATE KEY-----\nexample only\n-----END PRIVATE KEY-----",
+        ),
+    ];
+    s.edit("".into(), Some(set("plain", &items))).unwrap();
+    let env = s.env.clone();
+    drop(s);
+    let mut s = Session::open(dir.path().into(), env).unwrap();
+    let snapshot = serde_json::to_string(&s.rows().unwrap()).unwrap();
+    for (_, value) in items {
+        assert!(!snapshot.contains(value));
     }
+    assert_eq!(s.rows().unwrap()[1]["attention"], false);
+    s.switch("plain", true).unwrap();
+    for (key, value) in items {
+        assert_eq!(s.env.read(key).unwrap().as_deref(), Some(value));
+    }
+    let env = s.env.clone();
+    drop(s);
+    let mut s = Session::open(dir.path().into(), env).unwrap();
+    s.disable_all().unwrap();
+    assert!(s.env.values.borrow().is_empty());
+}
+
+#[test]
+fn keep_plain_resolves_only_existing_plain_keys_in_the_same_set() {
+    let (dir, mut s) = fixture();
+    let original = "line 1\r\nline 2";
     s.edit(
         "".into(),
-        Some(set("url", &[("API_URL", "https://example.test:8443")])),
+        Some(set(
+            "env",
+            &[("DB_PASSWORD", original), ("OTHER", "before")],
+        )),
     )
     .unwrap();
+    s.edit("".into(), Some(secret_set("vault", ""))).unwrap();
+    s.secret("vault", "API_TOKEN", secrets::Operation::Add)
+        .unwrap();
+    assert!(s.plain_value("vault", "API_TOKEN").is_err());
+    assert!(s.plain_value("dev", "DB_PASSWORD").is_err());
+
+    let draft = |id: &str, key: &str| -> Set {
+        serde_json::from_value(serde_json::json!({"id":id,"name":"renamed","kind":"environment",
+          "variables":[{"source":"keepPlain","key":key},{"source":"plain","key":"OTHER","value":""}]
+        })).unwrap()
+    };
+    for (id, key) in [
+        ("env", "A"),
+        ("env", "UNKNOWN"),
+        ("env", "OTHER"),
+        ("vault", "API_TOKEN"),
+    ] {
+        assert!(s.edit(id.into(), Some(draft(id, key))).is_err());
+    }
+    assert!(s
+        .edit("".into(), Some(draft("new", "DB_PASSWORD")))
+        .is_err());
+    assert!(Config::parse(r#"{"version":1,"sets":[{"id":"bad","name":"bad","kind":"environment","variables":[{"source":"keepPlain","key":"A"}]}]}"#).is_err());
+    s.edit("env".into(), Some(draft("env", "DB_PASSWORD")))
+        .unwrap();
+    let config = fs::read_to_string(dir.path().join("config.json")).unwrap();
+    assert!(!config.contains("keepPlain"));
+    drop(s);
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    assert_eq!(s.plain_value("env", "DB_PASSWORD").unwrap(), original);
+    assert_eq!(s.plain_value("env", "OTHER").unwrap(), "");
+    s.switch("env", true).unwrap();
+    let mut renamed = draft("env", "DB_PASSWORD");
+    renamed.name = "active".into();
+    s.edit("env".into(), Some(renamed)).unwrap();
+    s.switch("env", false).unwrap();
     assert!(s.env.values.borrow().is_empty());
+    fs::write(dir.path().join("config.json"), "{}").unwrap();
+    assert!(s.plain_value("env", "DB_PASSWORD").is_err());
+}
+
+#[test]
+fn plain_values_do_not_leak_into_errors_or_overwrite_existing_values() {
+    let (_dir, mut s) = fixture();
+    let fake = "Bearer simulated-only-42";
+    s.edit("".into(), Some(set("new", &[("DB_PASSWORD", fake)])))
+        .unwrap();
+    s.env.write("DB_PASSWORD", Some("original")).unwrap();
+    let error = s.switch("new", true).unwrap_err();
+    assert!(!error.contains(fake) && !error.contains("original"));
+    assert_eq!(
+        s.env.read("DB_PASSWORD").unwrap().as_deref(),
+        Some("original")
+    );
+    s.env.write("DB_PASSWORD", None).unwrap();
+    s.env.fail = Some("DB_PASSWORD".into());
+    assert!(!s.switch("new", true).unwrap_err().contains(fake));
+    assert!(!serde_json::to_string(&s.rows().unwrap())
+        .unwrap()
+        .contains(fake));
+    assert!(!s.has_records());
 }
 
 #[test]
@@ -913,7 +1006,7 @@ fn journal_drift_is_visible_until_the_original_returns() {
 }
 
 #[test]
-fn legacy_sensitive_values_are_restore_only_and_absent_from_snapshots() {
+fn legacy_plain_values_stay_out_of_snapshots_and_can_be_restored() {
     let (dir, s) = fixture();
     let env = s.env.clone();
     let fake = "Bearer simulated-only-42";
@@ -930,8 +1023,9 @@ fn legacy_sensitive_values_are_restore_only_and_absent_from_snapshots() {
     let vars = &rows[1]["data"]["variables"];
     assert!(vars[0].get("value").is_none());
     assert_eq!(vars[0]["redacted"], true);
-    assert_eq!(vars[1]["value"], "local");
-    assert!(!s.switch("old", true).unwrap_err().contains(fake));
+    assert_eq!(s.plain_value("old", "HEADER").unwrap(), fake);
+    assert!(vars[1].get("value").is_none());
+    assert_eq!(rows[1]["attention"], false);
     s.edit("dev".into(), Some(set("dev", &[("NORMAL", "other")])))
         .unwrap();
     assert!(fs::read_to_string(dir.path().join("config.json"))

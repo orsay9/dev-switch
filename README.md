@@ -33,7 +33,7 @@ open src-tauri/target/release/bundle/macos/DevSwitch.app
 
 - Hosts와 Proxy는 Mac 전체에 적용되며, 앱 실행 후 각각 처음 변경할 때 관리자 인증이 필요합니다.
 - **종료**하면 Proxy만 해제됩니다. Hosts와 환경변수까지 복원하려면 종료 전에 **모두 끄기**를 사용합니다. Keychain 항목은 두 경우 모두 유지됩니다.
-- 일반 환경변수와 네트워크 설정은 로컬 JSON에 평문으로 저장됩니다. 토큰과 비밀번호는 Keychain에 별도로 저장합니다.
+- 일반 환경변수와 네트워크 설정은 로컬 JSON에 평문으로 저장됩니다. Environment는 키 이름이나 값으로 인증 정보를 판별하지 않습니다. 적용할 때 값이 명령 인자에도 노출될 수 있어 토큰과 비밀번호는 Keychain 보관을 권장합니다.
 
 ## 구현
 

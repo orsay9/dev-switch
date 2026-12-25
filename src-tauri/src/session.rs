@@ -1,7 +1,7 @@
 mod snapshot;
 mod variables;
 pub use snapshot::Snapshot;
-use variables::{check_plain, check_variable_name, plain_variables, read_journal, sensitive};
+use variables::{check_variable_name, plain_variables, read_journal};
 pub mod secrets;
 pub mod zsh;
 use crate::{
@@ -184,7 +184,6 @@ impl<E: Environment> Session<E> {
         if let Some(set) = &draft {
             if matches!(set.data, Data::Environment { .. }) {
                 secrets::validate(set)?;
-                check_plain(set)?;
             }
         }
         if id.is_empty() {

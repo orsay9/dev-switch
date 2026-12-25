@@ -73,6 +73,11 @@ pub enum Variable {
         key: String,
         value: String,
     },
+    // 편집 요청 전용. 같은 세트에 저장된 평문을 Rust에서 채운 뒤 검증한다.
+    #[serde(rename = "keepPlain", skip_serializing)]
+    KeepPlain {
+        key: String,
+    },
     Keychain {
         key: String,
         #[serde(rename = "secretRef")]
@@ -142,6 +147,19 @@ impl Set {
         })
     }
 
+    pub fn plain_value(&self, key: &str) -> Result<&str> {
+        if let Data::Environment { variables } = &self.data {
+            for v in variables {
+                if let Variable::Plain { key: saved, value } = v {
+                    if key == saved {
+                        return Ok(value);
+                    }
+                }
+            }
+        }
+        Err("저장된 일반 변수를 찾을 수 없습니다.".into())
+    }
+
     pub fn variables(&self) -> Result<BTreeMap<&str, &Variable>> {
         let Data::Environment { variables } = &self.data else {
             return Err("Mac 세션은 일반 환경변수만 지원합니다.".into());
@@ -151,6 +169,7 @@ impl Set {
             let (key, value) = match variable {
                 Variable::Plain { key, value } => (key, value.as_str()),
                 Variable::Keychain { key, secret_ref } if !secret_ref.is_empty() => (key, ""),
+                Variable::KeepPlain { .. } => return Err("일반 변수 값이 없습니다.".into()),
                 _ => return Err("인증 정보 참조가 없습니다.".into()),
             };
             if key.is_empty()
