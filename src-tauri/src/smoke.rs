@@ -175,10 +175,26 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             tauri::Emitter::emit(&handle, "changed", ()).unwrap();
             wait(&editor, "!!document.querySelector('.title .toggle')");
             check_unrelated_hosts_edit(&file, &editor, &panel);
+            let keep = dir.join("session/mock-keep-backup");
+            let backup = dir.join("session/.devswitch-backup/previous");
+            std::fs::write(&keep, "").unwrap();
+            click(&panel, "#off");
+            wait(&editor, "document.querySelector('.testing .warning')?.textContent.includes('권한과 백업') && document.querySelector('fieldset').disabled");
+            wait(
+                &panel,
+                "document.querySelector('.summary.hosts .state')?.textContent==='확인 필요'",
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), b"127.0.0.1 localhost");
+            assert!(std::fs::read_to_string(&backup)
+                .unwrap()
+                .contains("smoke.test"));
+            std::fs::remove_file(keep).unwrap();
+            std::fs::remove_file(backup).unwrap();
             click(&panel, "#off");
             wait(&editor, "!document.querySelector('fieldset').disabled");
+            wait(&panel, "document.querySelector('.toggle[aria-label=\"Local API\"]')?.getAttribute('aria-checked')==='false'");
             assert_eq!(std::fs::read(&file).unwrap(), b"127.0.0.1 localhost");
-            println!("PASS: Hosts editor, apply and restore (temporary file)");
+            println!("PASS: both windows retain the last Hosts OFF warning until backup recovery and verification");
             click(&editor, "#add");
             eval(&editor, "const kind = document.querySelector('.title select'); kind.value='keychain'; kind.dispatchEvent(new Event('change')); true");
             eval(&editor,"document.querySelector('.title input').value='Vault';document.querySelector('.secret input').value='API_TOKEN';true");

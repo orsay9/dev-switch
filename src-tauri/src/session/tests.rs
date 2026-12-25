@@ -522,6 +522,27 @@ fn hosts_without_sets_still_checks_the_file_on_disable_all() {
 }
 
 #[test]
+fn last_off_verification_without_hosts_sets_still_retries_and_restores_environment() {
+    let (dir, mut s) = fixture();
+    let record = dir.path().join("hosts-state.json");
+    let pending =
+        br#"{"current":{"ids":[],"separator":false,"hash":""},"verify":true,"pending":null}"#;
+    fs::write(&record, pending).unwrap();
+    s.switch("dev", true).unwrap();
+    s.hosts.cancel = true;
+    assert!(s.disable_all().is_err());
+    assert!(s.env.values.borrow().is_empty());
+    assert_eq!(fs::read(&record).unwrap(), pending);
+    drop(s);
+
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    let warning = s.snapshot(dir.path()).unwrap().hosts_error.unwrap();
+    assert!(warning.contains("권한") && warning.contains("백업"));
+    s.disable_all().unwrap();
+    assert!(s.snapshot(dir.path()).unwrap().hosts_error.is_none());
+}
+
+#[test]
 fn hosts_and_environment_restore_independently() {
     let (_dir, mut s) = fixture();
     let mut host = set("host", &[]);
