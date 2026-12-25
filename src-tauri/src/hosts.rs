@@ -18,6 +18,7 @@ const BEGIN: &str = "# BEGIN DEVSWITCH\n";
 const END: &str = "# END DEVSWITCH\n";
 const DAMAGED: &str = "Hosts 관리 구간 또는 소유 기록 불일치 · 원래 구간을 확인하세요.";
 const IO: &str = "Hosts 복원 기록 오류 · 파일과 디스크를 확인하세요.";
+const VERIFY: &str = "Hosts 검증 미완료 · 파일 권한과 백업을 관리자와 확인한 뒤 메뉴 막대에서 ‘모두 끄기’를 다시 누르세요.";
 const LIMIT: usize = 32768;
 
 fn digest(bytes: &[u8]) -> String {
@@ -31,13 +32,16 @@ struct Owned {
     separator: bool,
     hash: String,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct State {
     current: Owned,
     #[serde(default)]
     verify: bool,
-    // 인증 중 종료되더라도 쓰기 전후 두 상태를 구별한다.
+    // 미확인 변경만 교체 전 소유자·그룹·권한·ACL 지문을 보관한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permissions: Option<[u8; 32]>,
+    // 전환 중 종료되더라도 쓰기 전후 두 상태를 구별한다.
     pending: Option<(Owned, String)>,
 }
 
@@ -211,11 +215,15 @@ impl Hosts {
             Err(_) => Err(IO.into()),
         }
     }
-    fn save(&self, state: &State) -> Result<()> {
+    fn save(&self, expected: &State, state: &State) -> Result<()> {
         let file =
             tempfile::NamedTempFile::new_in(self.record.parent().unwrap()).map_err(|_| IO)?;
         serde_json::to_writer(file.as_file(), state).map_err(|_| IO)?;
         file.as_file().sync_all().map_err(|_| IO)?;
+        // 인증이나 검증 중 외부에서 바꾼 기록을 덮어쓰지 않는다.
+        if self.load()? != *expected {
+            return Err("Hosts 복원 기록이 외부에서 변경됐습니다. 원본을 확인하세요.".into());
+        }
         file.persist(&self.record).map_err(|_| IO)?;
         Ok(())
     }
@@ -226,18 +234,27 @@ impl Hosts {
         }
         fs::read(&self.path).map_err(|_| "Hosts 읽기 실패".into())
     }
+    fn inspect(&self) -> Result<(State, Vec<u8>)> {
+        let state = self.load()?;
+        let bytes = match self.read() {
+            Err(_) if state.verify => return Err(VERIFY.into()),
+            result => result?,
+        };
+        Ok((state, bytes))
+    }
     pub fn ids(&self) -> Result<BTreeSet<String>> {
         Ok(self.load()?.recorded_ids())
     }
-    pub fn status(&self, config: &Config) -> Result<Status> {
-        let bytes = self.read()?;
+    pub fn needs_recovery(&self) -> Result<bool> {
         let state = self.load()?;
+        Ok(state.verify || !state.current.ids.is_empty() || state.pending.is_some())
+    }
+    pub fn status(&self, config: &Config) -> Result<Status> {
+        let (state, bytes) = self.inspect()?;
         let owned = state.observed(&bytes);
         let (range, names) = owned.locate(config, &bytes)?;
         if state.verify {
-            return Err(
-                "Hosts 확인 실패 · 권한과 백업을 확인한 뒤 모두 끄기를 재시도하세요.".into(),
-            );
+            return Err(VERIFY.into());
         }
         Ok(Status {
             active: owned.ids.clone(),
@@ -246,10 +263,8 @@ impl Hosts {
         })
     }
     pub fn change(&self, config: &Config, request: Option<(&str, bool)>) -> Result<()> {
-        let before = self.read()?;
-        let state = self.load()?;
+        let (state, before) = self.inspect()?;
         let current = state.observed(&before).clone();
-        let verify = state.verify;
         let (mut range, _) = current.locate(config, &before)?;
         let mut next = current.clone();
         match request {
@@ -280,12 +295,24 @@ impl Hosts {
         {
             return Err(reason);
         }
+        // 변경 여부와 관계없이 먼저 이전 권한과 백업 상태를 확인한다.
+        if state.verify {
+            self.verify(&before, state.permissions.as_ref())?;
+            if self.read()? != before {
+                return Err(VERIFY.into());
+            }
+        }
         if next == current {
-            return self.save(&State {
-                current,
-                pending: None,
-                verify: false,
-            });
+            if !state.verify && state.pending.is_none() {
+                return Ok(());
+            }
+            return self.save(
+                &state,
+                &State {
+                    current,
+                    ..State::default()
+                },
+            );
         }
         let after = [
             &before[..range.start],
@@ -296,22 +323,31 @@ impl Hosts {
         if after.len() > 8 * 1024 * 1024 {
             return Err("Hosts 파일이 너무 큽니다.".into());
         }
-        self.save(&State {
+        let permissions = self.permissions()?;
+        let pending = State {
             current: current.clone(),
             pending: Some((next.clone(), digest(&after))),
-            verify,
-        })?;
-        let result = self.write(&before, range, &block);
+            // 교체 후 응답이나 최종 저장 전에 중단돼도 검증은 남아야 한다.
+            verify: true,
+            permissions: Some(permissions),
+        };
+        self.save(&state, &pending)?;
+        let result = self.write(&before, range, &block, &permissions);
         let observed = self.read()?;
         let applied = observed == after;
         if !applied && observed != before {
             return Err("Hosts 변경 결과 미확인 · 관리 구간과 외부 편집을 확인하세요.".into());
         }
-        self.save(&State {
-            current: if applied { next } else { current },
-            pending: None,
-            verify: if applied { result.is_err() } else { verify },
-        })?;
+        let verify = applied && result.is_err();
+        self.save(
+            &pending,
+            &State {
+                current: if applied { next } else { current },
+                pending: None,
+                verify,
+                permissions: verify.then_some(permissions),
+            },
+        )?;
         result?;
         if !applied {
             return Err("Hosts 쓰기 미확인 · 원본 유지".into());

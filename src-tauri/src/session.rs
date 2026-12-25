@@ -155,7 +155,7 @@ impl<E: Environment> Session<E> {
     pub fn has_records(&self) -> bool {
         !self.proxies.ids().is_empty()
             || !self.journal.is_empty()
-            || !self.hosts.ids().is_ok_and(|ids| ids.is_empty())
+            || self.hosts.needs_recovery().unwrap_or(true)
     }
     pub fn open(path: PathBuf, env: E) -> Result<Self> {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -675,7 +675,7 @@ impl<E: Environment> Session<E> {
         let mut failed = usize::from(self.stop_proxies().is_err());
         // 여러 Hosts 세트도 한 번의 인증으로 해제한다.
         let mut hosts_error = None;
-        if self.has_hosts_sets() || !self.hosts.ids().is_ok_and(|ids| ids.is_empty()) {
+        if self.has_hosts_sets() || self.hosts.needs_recovery().unwrap_or(true) {
             if let Err(reason) = self
                 .check_config()
                 .and_then(|_| self.hosts.change(&self.config, None))

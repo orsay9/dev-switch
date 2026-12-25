@@ -90,7 +90,7 @@ fn preserve_both_sides_after_restart_and_reject_stale_write() {
     let (range, _) = h.load().unwrap().observed(&old).locate(&c, &old).unwrap();
     let edited = [b"# front\r\n".as_slice(), &old, b"::1 added.test\n"].concat();
     fs::write(&h.path, &edited).unwrap();
-    assert!(h.write(&old, range, "").is_err());
+    assert!(h.write(&old, range, "", &h.permissions().unwrap()).is_err());
     assert_eq!(h.read().unwrap(), edited);
     let reopened = Hosts::open(dir.path()).unwrap();
     reopened.change(&c, None).unwrap();
@@ -132,12 +132,14 @@ fn pending_record_recovers_only_after_matching_write() {
     let before = h.read().unwrap();
     h.change(&c, Some(("b", true))).unwrap();
     let after = h.read().unwrap();
-    let next = h.load().unwrap().current;
-    h.save(&State {
-        current: Owned::default(),
-        verify: false,
-        pending: Some((next, digest(&after))),
-    })
+    let confirmed = h.load().unwrap();
+    h.save(
+        &confirmed,
+        &State {
+            pending: Some((confirmed.current.clone(), digest(&after))),
+            ..State::default()
+        },
+    )
     .unwrap();
     fs::write(&h.path, &before).unwrap();
     let status = h.status(&c).unwrap();
@@ -191,11 +193,131 @@ fn unverified_write_is_not_reported_as_success() {
     let h = Hosts::open(dir.path()).unwrap();
     let c = config();
     h.change(&c, Some(("b", true))).unwrap();
-    let mut state = h.load().unwrap();
-    state.verify = true;
-    h.save(&state).unwrap();
+    let state = h.load().unwrap();
+    h.save(
+        &state,
+        &State {
+            current: state.current.clone(),
+            verify: true,
+            ..State::default()
+        },
+    )
+    .unwrap();
     assert!(h.status(&c).is_err());
     h.change(&c, None).unwrap();
+    assert!(h.status(&c).unwrap().active.is_empty());
+}
+
+#[test]
+fn last_off_retry_preserves_a_record_changed_during_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Hosts::open(dir.path()).unwrap();
+    let original = State {
+        verify: true,
+        ..State::default()
+    };
+    h.save(&State::default(), &original).unwrap();
+    h.verify(&h.read().unwrap(), None).unwrap();
+    let external = br#"{"current":{"ids":["b"],"separator":true,"hash":"other"},"verify":true}"#;
+    fs::write(&h.record, external).unwrap();
+    assert!(h
+        .save(&original, &State::default())
+        .unwrap_err()
+        .contains("외부"));
+    assert_eq!(fs::read(&h.record).unwrap(), external);
+}
+
+#[test]
+fn last_off_retries_verify_without_replacing_hosts_or_overwriting_backup() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let h = Hosts::open(dir.path()).unwrap();
+    let c = config();
+    let original = h.read().unwrap();
+    fs::set_permissions(&h.path, fs::Permissions::from_mode(0o640)).unwrap();
+    h.change(&c, Some(("b", true))).unwrap();
+    let backup = dir.path().join(".devswitch-backup/previous");
+    let previous = h.read().unwrap();
+    fs::write(dir.path().join("mock-keep-backup"), "").unwrap();
+    assert!(h.change(&c, None).is_err());
+    assert_eq!(h.read().unwrap(), original);
+    let state = h.load().unwrap();
+    assert!(state.current.ids.is_empty() && state.verify);
+    assert_eq!(state.permissions, Some(h.permissions().unwrap()));
+    let record = fs::read(&h.record).unwrap();
+    let meta = fs::metadata(&h.path).unwrap();
+    assert!(h.change(&c, None).is_err());
+    assert!(h.status(&c).is_err());
+    drop(h);
+
+    let mut h = Hosts::open(dir.path()).unwrap();
+    assert!(h.status(&c).is_err());
+    h.cancel = true;
+    assert!(h.change(&c, None).unwrap_err().contains("취소"));
+    h.cancel = false;
+    assert!(h.change(&c, Some(("b", false))).is_err());
+    assert!(h.change(&c, Some(("b", true))).is_err());
+    assert_eq!(fs::read(&backup).unwrap(), previous);
+    fs::remove_file(&backup).unwrap();
+    // 허용 가능한 모드라도 교체 전과 다르면 자동으로 수락하지 않는다.
+    fs::set_permissions(&h.path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(h.change(&c, None).is_err());
+    fs::set_permissions(&h.path, meta.permissions()).unwrap();
+    let chmod = |args: &[&str]| {
+        assert!(std::process::Command::new("/bin/chmod")
+            .args(args)
+            .arg(&h.path)
+            .status()
+            .unwrap()
+            .success());
+    };
+    chmod(&["+a", "everyone allow read"]);
+    assert!(h.change(&c, None).is_err());
+    chmod(&["-N"]);
+    assert_eq!(fs::read(&h.record).unwrap(), record);
+    assert!(h.status(&c).is_err());
+
+    h.change(&c, None).unwrap();
+    assert_eq!(h.read().unwrap(), original);
+    assert_eq!(fs::metadata(&h.path).unwrap().ino(), meta.ino());
+    drop(h);
+    let mut h = Hosts::open(dir.path()).unwrap();
+    h.cancel = true;
+    assert!(h.status(&c).unwrap().active.is_empty());
+    h.change(&c, None).unwrap();
+}
+
+#[test]
+fn last_off_legacy_record_requires_safe_permissions_and_confirmed_backup_absence() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let h = Hosts::open(dir.path()).unwrap();
+    let c = config();
+    let legacy =
+        br#"{"current":{"ids":[],"separator":false,"hash":""},"verify":true,"pending":null}"#;
+    fs::write(&h.record, legacy).unwrap();
+    let vault = dir.path().join(".devswitch-backup");
+    let backup = vault.join("previous");
+    fs::create_dir(&vault).unwrap();
+    fs::set_permissions(&vault, fs::Permissions::from_mode(0o700)).unwrap();
+    symlink("missing", &backup).unwrap();
+    assert!(h.change(&c, None).is_err());
+    assert!(backup.is_symlink());
+    fs::remove_file(&backup).unwrap();
+    fs::set_permissions(&vault, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(h.change(&c, None).is_err());
+    fs::remove_dir(&vault).unwrap();
+    let saved = dir.path().join("unavailable");
+    fs::rename(&h.path, &saved).unwrap();
+    assert_eq!(h.change(&c, None).unwrap_err(), VERIFY);
+    assert_eq!(h.status(&c).err().unwrap(), VERIFY);
+    fs::rename(&saved, &h.path).unwrap();
+    fs::set_permissions(&h.path, fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(h.change(&c, None).is_err());
+    assert_eq!(fs::read(&h.record).unwrap(), legacy);
+    fs::set_permissions(&h.path, fs::Permissions::from_mode(0o644)).unwrap();
+    h.change(&c, None).unwrap();
+    assert!(!vault.exists());
     assert!(h.status(&c).unwrap().active.is_empty());
 }
 
