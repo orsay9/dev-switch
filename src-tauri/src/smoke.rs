@@ -64,6 +64,9 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             let editor = handle.get_webview_window("manager").unwrap();
             wait(&editor, "!!document.querySelector('.dashboard') && !document.querySelector('#mode, fieldset')");
             assert!(editor.is_visible().unwrap() && !panel.is_visible().unwrap());
+            if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "first" {
+                check_hosts_warning(&dir, &editor, &panel);
+            }
             check_dock(&editor, true);
             editor.close().unwrap();
             check_dock(&editor, false);
@@ -81,6 +84,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.hasFocus() && !document.querySelector('#zsh').hidden",
             );
             check_dock(&editor, true);
+            assert!(!panel.is_visible().unwrap() && panel_presented(&panel, false));
             if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "restart" {
                 wait(&editor,"Array.from(document.querySelectorAll('.open-set .name'),n=>n.textContent).join('|')==='Local API|Session|VIP|Vault' && document.querySelector('#count').textContent==='1개 켜짐'");
                 wait(&panel, "document.querySelector('.toggle[aria-label=\"Local API\"]')?.getAttribute('aria-checked')==='true' && document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='false'");
@@ -101,6 +105,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &editor,
                 "!!document.querySelector('.dashboard .empty') && !document.querySelector('.pick')",
             );
+            let file = dir.join("session/mock-hosts");
             click(&editor, ".cleanup summary");
             wait(&editor, "document.querySelector('.cleanup[open] code')?.textContent.includes('Application Support')");
             click(&editor, ".cleanup summary");
@@ -132,7 +137,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             assert!(!dir.join(".zshrc").exists());
             println!("PASS: zsh opt-in and removal (temporary home)");
             click(&editor, ".create");
-            eval(&editor,"document.querySelector('.title input').value='Session';document.querySelector('.pair input').value='DEVSWITCH_TEST';true");
+            eval(&editor,"document.querySelector('.title input').value='Session';document.querySelector('.pair input').value='DB_PASSWORD';document.querySelector('.pair textarea').value='Bearer simulated-only\\nexample';true");
             eval(&editor, "document.querySelector('.title input').dispatchEvent(new Event('input',{bubbles:true}));true");
             click(&editor, "#home");
             click(&editor, "dialog button");
@@ -142,12 +147,38 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             );
             click(&editor, ".primary");
             wait(&editor,"document.querySelectorAll('.pick').length===1 && document.querySelectorAll('.title .toggle').length===1");
+            check_plain_editor(&editor, &panel);
             tray_click(&panel, true);
             wait(&panel, "document.querySelectorAll('.toggle').length===1");
             click(&panel, ".toggle");
-            wait(&editor, "document.querySelector('fieldset').disabled");
+            wait(&editor, "document.querySelector('.pair input').disabled && document.querySelector('.pair button:last-child').disabled && document.querySelector('fieldset > button').disabled");
+            click(&editor, ".plain-visibility");
+            wait(&editor, "document.querySelector('.pair textarea').readOnly && !document.querySelector('.pair textarea').hidden");
+            click(&editor, ".plain-visibility");
+            wait(&editor, "document.querySelector('.pair textarea').hidden");
+            let recovery = dir.join("session/recovery.json");
+            let original = std::fs::read(&recovery).unwrap();
+            std::fs::write(&recovery, "{}").unwrap();
+            tauri::Emitter::emit(&handle, "changed", ()).unwrap();
+            wait(&editor,"document.querySelector('.testing .warning')?.textContent.includes('recovery.json')");
+            wait(
+                &panel,
+                "document.querySelector('.summary.environment .state')?.textContent==='확인 필요'",
+            );
             click(&panel, "#off");
-            wait(&editor, "!document.querySelector('fieldset').disabled");
+            wait(
+                &panel,
+                "document.querySelector('output').textContent.includes('변경 실패')",
+            );
+            assert_eq!(std::fs::read(&recovery).unwrap(), b"{}");
+            std::fs::write(&recovery, original).unwrap();
+            tauri::Emitter::emit(&handle, "changed", ()).unwrap();
+            wait(
+                &panel,
+                "document.querySelector('.toggle')?.getAttribute('aria-checked')==='true'",
+            );
+            click(&panel, "#off");
+            wait(&editor, "!document.querySelector('.pair input').disabled && !document.querySelector('.pair textarea').readOnly");
             println!("PASS: Mac session, save, toggle, restore (memory)");
             click(&editor, "#add");
             eval(&editor,"document.querySelector('.title input').value='Local API';document.querySelector('select').value='hosts';document.querySelector('select').dispatchEvent(new Event('change'));document.querySelector('textarea').value='127.0.0.1 smoke.test';true");
@@ -155,14 +186,42 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             wait(&editor, "document.querySelectorAll('.pick').length===2");
             click(&editor, ".title .toggle");
             wait(&editor, "document.querySelector('fieldset').disabled");
-            let file = dir.join("session/mock-hosts");
             assert!(std::fs::read_to_string(&file)
                 .unwrap()
                 .contains("smoke.test"));
+            let record = dir.join("session/hosts-state.json");
+            let saved = dir.join("session/hosts-state.saved");
+            std::fs::rename(&record, &saved).unwrap();
+            tauri::Emitter::emit(&handle, "changed", ()).unwrap();
+            wait(&editor, "document.querySelector('.testing .warning')?.textContent.includes('소유 기록') && document.querySelector('fieldset').disabled && document.querySelector('.actions .danger').disabled && !document.querySelector('.title input').disabled");
+            wait(
+                &panel,
+                "document.querySelector('.summary.hosts .state')?.textContent==='확인 필요'",
+            );
+            std::fs::rename(&saved, &record).unwrap();
+            tauri::Emitter::emit(&handle, "changed", ()).unwrap();
+            wait(&editor, "!!document.querySelector('.title .toggle')");
+            check_unrelated_hosts_edit(&file, &editor, &panel);
+            let keep = dir.join("session/mock-keep-backup");
+            let backup = dir.join("session/.devswitch-backup/previous");
+            std::fs::write(&keep, "").unwrap();
+            click(&panel, "#off");
+            wait(&editor, "document.querySelector('.testing .warning')?.textContent.includes('권한과 백업') && document.querySelector('fieldset').disabled");
+            wait(
+                &panel,
+                "document.querySelector('.summary.hosts .state')?.textContent==='확인 필요'",
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), b"127.0.0.1 localhost");
+            assert!(std::fs::read_to_string(&backup)
+                .unwrap()
+                .contains("smoke.test"));
+            std::fs::remove_file(keep).unwrap();
+            std::fs::remove_file(backup).unwrap();
             click(&panel, "#off");
             wait(&editor, "!document.querySelector('fieldset').disabled");
+            wait(&panel, "document.querySelector('.toggle[aria-label=\"Local API\"]')?.getAttribute('aria-checked')==='false'");
             assert_eq!(std::fs::read(&file).unwrap(), b"127.0.0.1 localhost");
-            println!("PASS: Hosts editor, apply and restore (temporary file)");
+            println!("PASS: both windows retain the last Hosts OFF warning until backup recovery and verification");
             click(&editor, "#add");
             eval(&editor, "const kind = document.querySelector('.title select'); kind.value='keychain'; kind.dispatchEvent(new Event('change')); true");
             eval(&editor,"document.querySelector('.title input').value='Vault';document.querySelector('.secret input').value='API_TOKEN';true");
@@ -184,6 +243,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.querySelector('output').innerText.includes('저장했습니다')",
             );
             wait(&panel, "document.querySelectorAll('.toggle').length===2 && document.querySelector('.summary.keychain .name')?.textContent==='Vault' && document.querySelector('.summary.keychain .state').textContent==='등록됨' && !document.body.innerText.includes('API_TOKEN') && !document.querySelector('.summary button')");
+            check_keychain_draft(&dir, &editor, &panel);
             click(&editor, ".unregister");
             wait(
                     &editor,
@@ -203,16 +263,19 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             wait(&editor, "document.querySelector('.selected').innerText.includes('저장 전용') && !document.querySelector('.testing button')");
             wait(&editor, "Array.from(document.querySelectorAll('.proxy input'),e=>e.value).join('|')==='db.example.test|3306|2001:db8::10|13306' && document.querySelector('.set-help').innerText.includes('모든 앱')");
             wait(&panel, "document.querySelector('.summary.proxy .name')?.textContent==='VIP' && document.querySelector('.summary.proxy .state').textContent==='저장됨 · 미적용' && !document.querySelector('.summary button') && !document.body.innerText.includes('db.example.test') && document.querySelector('#count').textContent==='0개 켜짐'");
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let target_port = server.local_addr().unwrap().port();
             let port = std::net::TcpListener::bind("127.0.0.1:0")
                 .unwrap()
                 .local_addr()
                 .unwrap()
                 .port();
-            eval(&editor,&format!("document.querySelector('.proxy input').value='192.0.2.1';document.querySelectorAll('.proxy input')[1].value='{port}';true"));
+            eval(&editor,&format!("document.querySelector('.proxy input').value='192.0.2.1';document.querySelectorAll('.proxy input')[1].value='{port}';document.querySelectorAll('.proxy input')[2].value='127.0.0.1';document.querySelectorAll('.proxy input')[3].value='{target_port}';true"));
             click(&editor, ".primary");
             wait(&panel, "document.querySelectorAll('.toggle').length===3 && !document.body.innerText.includes('다른 포트')");
             click(&panel, ".toggle[aria-label=VIP]");
             wait(&panel, "document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='true'");
+            check_authorization_wait(&dir.join("session"), &editor, &panel, server, port);
             click(&panel, "#off");
             wait(&panel, "document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='false' && !document.querySelector('.toggle[aria-label=VIP]').disabled");
             println!("PASS: Transparent Proxy switch and restore (mock alias)");
@@ -231,9 +294,14 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             click(&editor, ".stats .active");
             wait(&editor, "document.querySelectorAll('.set-line').length===1");
             click(&editor, ".open-set");
-            wait(&editor, "document.querySelector('fieldset')?.disabled");
+            wait(&editor, "document.querySelector('.pair input')?.disabled && !document.querySelector('.reveal-plain').disabled");
+            click(&editor, ".reveal-plain");
+            wait(
+                &editor,
+                "document.querySelector('.pair textarea')?.readOnly",
+            );
             click(&editor, "#home");
-            assert!(!panel.is_visible().unwrap());
+            assert!(!panel.is_visible().unwrap() && panel_presented(&panel, false));
             click(&editor, ".reorder");
             eval(
                 &editor,
@@ -286,6 +354,90 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+fn check_hosts_warning(dir: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) {
+    let file = dir.join("session/mock-hosts");
+    let clean = std::fs::read(&file).unwrap();
+    let marker = dir.join("session/vip-192.0.2.12.pending");
+    let alias = dir.join("session/mock-vip-192.0.2.12");
+    std::fs::write(&alias, "unknown").unwrap();
+    std::fs::write(&marker, "").unwrap();
+    tauri::Emitter::emit(editor.app_handle(), "changed", ()).unwrap();
+    for window in [editor, panel] {
+        wait(window,"document.querySelector('#proxy-error:not([hidden])')?.textContent.includes('192.0.2.12')");
+    }
+    click(panel, "#off");
+    wait(
+        panel,
+        "document.querySelector('output').textContent.includes('변경 실패')",
+    );
+    assert!(marker.exists());
+    std::fs::remove_file(alias).unwrap();
+    click(panel, "#off");
+    for window in [editor, panel] {
+        wait(window, "document.querySelector('#proxy-error').hidden");
+    }
+    assert!(!marker.exists());
+    println!(
+        "PASS: unresolved VIP without a set, failed query and verified recovery in both windows"
+    );
+    let orphan = b"# BEGIN DEVSWITCH\n::1 orphan.test\n# END DEVSWITCH\n";
+    std::fs::write(&file, orphan).unwrap();
+    tauri::Emitter::emit(editor.app_handle(), "changed", ()).unwrap();
+    for window in [editor, panel] {
+        wait(window, "document.querySelector('#hosts-error:not([hidden])')?.textContent.includes('소유 기록') && !document.querySelector('.block')");
+    }
+    wait(editor, "document.querySelector('.stats .all strong').textContent==='0' && document.querySelector('.stats .issues strong').textContent==='1'");
+    click(editor, ".stats .issues");
+    wait(editor, "document.querySelector('.set-list').innerText.includes('소유 기록') && !document.querySelector('.set-list .empty')");
+    click(panel, "#off");
+    wait(panel, "document.querySelector('output').textContent.includes('변경 실패') && !document.querySelector('#hosts-error').hidden");
+    assert_eq!(std::fs::read(&file).unwrap(), orphan);
+    std::fs::write(&file, clean).unwrap();
+    tauri::Emitter::emit(editor.app_handle(), "changed", ()).unwrap();
+    for window in [editor, panel] {
+        wait(window, "document.querySelector('#hosts-error').hidden");
+    }
+    wait(editor, "document.querySelector('.stats .issues strong').textContent==='0' && !!document.querySelector('.set-list .empty')");
+    click(editor, ".stats .all");
+    println!("PASS: both windows warn about an unowned Hosts block without sets");
+}
+
+fn check_unrelated_hosts_edit(
+    file: &std::path::Path,
+    editor: &WebviewWindow,
+    panel: &WebviewWindow,
+) {
+    click(editor, "#add");
+    eval(editor, "document.querySelector('.title input').value='Other';document.querySelector('select').value='hosts';document.querySelector('select').dispatchEvent(new Event('change'));document.querySelector('textarea').value='::1 other.test';true");
+    click(editor, ".primary");
+    wait(editor, "document.querySelectorAll('.pick').length===3");
+
+    let original = std::fs::read_to_string(file).unwrap();
+    let conflict = format!("{original}::1 smoke.test\n");
+    std::fs::write(file, &conflict).unwrap();
+    tauri::Emitter::emit(editor.app_handle(), "changed", ()).unwrap();
+    for window in [editor, panel] {
+        wait(window, "document.querySelector('.summary.hosts .name')?.textContent==='Local API' && document.querySelectorAll('.summary.hosts').length===1");
+    }
+    wait(editor, "!document.querySelector('fieldset').disabled && !document.querySelector('.actions .danger').disabled");
+    click(editor, ".actions .danger");
+    click(editor, "dialog .danger");
+    wait(editor, "document.querySelectorAll('.pick').length===2 && document.querySelector('.issues strong')?.textContent==='1'");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), conflict);
+    std::fs::write(file, original).unwrap();
+    tauri::Emitter::emit(editor.app_handle(), "changed", ()).unwrap();
+    wait(
+        editor,
+        "document.querySelector('.issues strong').textContent==='0'",
+    );
+    click(editor, ".block:last-child .pick");
+    wait(
+        editor,
+        "document.querySelector('fieldset')?.disabled && !!document.querySelector('textarea')",
+    );
+    println!("PASS: a manual Hosts conflict leaves an unrelated set editable");
+}
+
 fn check_dock(window: &WebviewWindow, visible: bool) {
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     use objc2_foundation::MainThreadMarker;
@@ -330,14 +482,46 @@ fn wait(window: &WebviewWindow, js: &str) {
     }
 }
 fn click(window: &WebviewWindow, selector: &str) {
-    wait(window, "!document.querySelector('main').inert");
+    // 두 창의 갱신 순서는 정해져 있지 않다. 대상 행이 렌더링된 뒤 한 번만 클릭한다.
+    wait(
+        window,
+        &format!("!document.querySelector('main').inert && !!document.querySelector('{selector}')"),
+    );
     assert_eq!(
         eval(
             window,
             &format!("document.querySelector('{selector}').click();true")
         ),
-        "true"
+        "true",
+        "click: {selector}"
     );
+}
+
+// 다른 Space에 있는 창도 Tauri에서는 visible, focused가 모두 true일 수 있다.
+fn panel_presented(panel: &WebviewWindow, open: bool) -> bool {
+    use objc2_app_kit::{NSWindow, NSWindowOcclusionState};
+
+    let (tx, rx) = mpsc::channel();
+    let handle = panel.clone();
+    panel
+        .run_on_main_thread(move || {
+            // SAFETY: 메인 스레드에서 현재 전환 창의 NSWindow를 잠시 조회한다.
+            let window = unsafe { &*handle.ns_window().unwrap().cast::<NSWindow>() };
+            let ready = if open {
+                window.isOnActiveSpace()
+                    && window
+                        .occlusionState()
+                        .contains(NSWindowOcclusionState::Visible)
+                    && window
+                        .parentWindow()
+                        .is_some_and(|p| p.isVisible() && p.ignoresMouseEvents())
+            } else {
+                window.parentWindow().is_none()
+            };
+            let _ = tx.send(ready);
+        })
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(3)).unwrap()
 }
 
 // 합성 이벤트는 앱 자신의 상태 막대 창으로만 전달한다. 전역 마우스는 이동하지 않는다.
@@ -345,6 +529,8 @@ fn tray_click(panel: &WebviewWindow, open: bool) {
     use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
     use objc2_foundation::{MainThreadMarker, NSPoint};
     let tray = panel.app_handle().tray_by_id("devswitch").unwrap();
+    // 포커스가 바뀌면 다른 모니터의 상태 항목이 반환될 수 있다. 클릭 시점을 기준으로 한다.
+    let rect = tray.rect().unwrap().unwrap();
     tray.with_inner_tray_icon(|inner| {
         let mtm = MainThreadMarker::new().unwrap();
         let item = inner.ns_status_item().unwrap();
@@ -360,18 +546,21 @@ fn tray_click(panel: &WebviewWindow, open: bool) {
         }
     }).unwrap();
     let start = Instant::now();
-    while panel.is_visible().unwrap() != open || (open && !panel.is_focused().unwrap()) {
+    while panel.is_visible().unwrap() != open
+        || (open && !panel.is_focused().unwrap())
+        || !panel_presented(panel, open)
+    {
         assert!(
             start.elapsed() < Duration::from_secs(3),
-            "tray click: expected open={open}, visible={}, focused={}",
+            "tray click: expected open={open}, visible={}, focused={}, presentation ready={}",
             panel.is_visible().unwrap(),
-            panel.is_focused().unwrap()
+            panel.is_focused().unwrap(),
+            panel_presented(panel, open)
         );
         thread::sleep(Duration::from_millis(50));
     }
     if open {
         let scale = panel.scale_factor().unwrap();
-        let rect = tray.rect().unwrap().unwrap();
         let pos = rect.position.to_physical::<i32>(scale);
         let size = rect.size.to_physical::<i32>(scale);
         let origin = panel.outer_position().unwrap();
@@ -386,4 +575,190 @@ fn tray_click(panel: &WebviewWindow, open: bool) {
         "PASS: tray click open={open}, panel {:?}",
         panel.outer_position().unwrap()
     );
+}
+
+pub fn mock_authorization(dir: &std::path::Path) -> crate::config::Result<()> {
+    let hold = dir.join("hold-auth");
+    if !hold.is_file() {
+        return Ok(());
+    }
+    std::fs::write(dir.join("auth-started"), "").unwrap();
+    let start = Instant::now();
+    while hold.is_file() && start.elapsed() < Duration::from_secs(6) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    Err("인증 취소".into())
+}
+
+fn check_authorization_wait(
+    dir: &std::path::Path,
+    editor: &WebviewWindow,
+    panel: &WebviewWindow,
+    server: std::net::TcpListener,
+    port: u16,
+) {
+    use std::io::{Read, Write};
+    let before = std::fs::read(dir.join("mock-hosts")).unwrap();
+    let hold = dir.join("hold-auth");
+    std::fs::write(&hold, "").unwrap();
+    click(panel, ".toggle[aria-label=\"Local API\"]");
+    let start = Instant::now();
+    while !dir.join("auth-started").is_file() {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "mock authorization not reached"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let echo = thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        let mut data = [0; 1];
+        for _ in 0..4 {
+            conn.read_exact(&mut data).unwrap();
+            conn.write_all(&data).unwrap();
+        }
+    });
+    let start = Instant::now();
+    for window in [editor, panel] {
+        window.eval(r#"window.authProbes = 0; for(let i=0;i<16;i++) window.__TAURI_INTERNALS__.invoke("snapshot").catch(e=>{if(e==="SESSION_BUSY")window.authProbes++})"#).unwrap();
+    }
+    editor.eval(r#"window.queued = false; window.__TAURI_INTERNALS__.invoke("change",{request:{action:"zsh",target:false}}).then(()=>window.queued=true)"#).unwrap();
+    let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    for i in 0..4 {
+        client.write_all(&[i]).unwrap();
+        let mut data = [0; 1];
+        client.read_exact(&mut data).unwrap();
+        assert_eq!(data, [i]);
+    }
+    echo.join().unwrap();
+    let tcp = start.elapsed();
+    for window in [editor, panel] {
+        wait(window, "window.authProbes===16");
+    }
+    let probes = start.elapsed();
+    assert_eq!(eval(editor, "window.queued"), "false");
+    panel.eval(r#"window.__TAURI_INTERNALS__.invoke("quit").catch(e=>window.quitBusy=String(e).includes("진행 중"))"#).unwrap();
+    wait(panel, "window.quitBusy===true");
+    assert!(start.elapsed() < Duration::from_secs(4));
+    std::fs::remove_file(hold).unwrap();
+    wait(editor, "window.queued===true");
+    wait(panel, "!document.querySelector('main').inert && document.querySelector('output').textContent.includes('변경 실패')");
+    assert_eq!(std::fs::read(dir.join("mock-hosts")).unwrap(), before);
+    println!("PASS: mock auth, 4 TCP round trips {tcp:?}, 32 snapshot replies in two windows {probes:?}, busy quit, cancellation and queued change");
+}
+
+fn check_keychain_draft(dir: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) {
+    let flag = dir.join("mock-vault");
+    let notify = || tauri::Emitter::emit(editor.app_handle(), "changed", ()).unwrap();
+    click(editor, ".add-secret");
+    eval(
+        editor,
+        "document.querySelector('.secret:last-child input').value='OLD_KEY';true",
+    );
+    click(editor, ".primary");
+    wait(editor,"document.querySelector('.secret:last-child .register')!==null && !document.querySelector('main').inert");
+    click(editor, ".secret:last-child > button:last-child");
+    click(editor, ".add-secret");
+    eval(
+        editor,
+        r#"document.querySelector('.title input').value='Editing'; document.querySelector('.secret:last-child input').value='NEW_KEY';document.querySelector('.title input').dispatchEvent(new Event('input',{bubbles:true}));true"#,
+    );
+    let draft="document.querySelector('.title input').value==='Editing' && document.querySelectorAll('.secret').length===2 && document.querySelector('.secret:last-child input').value==='NEW_KEY'";
+    std::fs::write(&flag, "missing").unwrap();
+    notify();
+    wait(editor,"document.querySelector('.secret').innerText.includes('항목 없음') && !!document.querySelector('.secret .register') && !document.querySelector('.secret details')");
+    assert_eq!(eval(editor, draft), "true", "lost draft on missing");
+    click(editor, ".secret .register");
+    wait(
+        editor,
+        "document.querySelector('output').innerText.includes('먼저 저장')",
+    );
+    std::fs::write(&flag, "unknown").unwrap();
+    notify();
+    wait(editor,"document.querySelector('.secret').innerText.includes('확인 불가') && !document.querySelector('.secret:first-child button, .secret details')");
+    assert_eq!(eval(editor, draft), "true");
+    editor.close().unwrap();
+    check_dock(editor, false);
+    wait(editor, "!document.hasFocus()");
+    std::fs::remove_file(flag).unwrap();
+    click(panel, "#manage");
+    wait(editor,"document.hasFocus() && !!document.querySelector('.secret .replace') && document.querySelector('.secret details input:last-of-type').value.length===64");
+    assert_eq!(eval(editor, draft), "true");
+    click(editor, "#home");
+    wait(editor, "!!document.querySelector('dialog[open]')");
+    click(editor, "dialog button");
+    assert_eq!(eval(editor, draft), "true");
+    click(editor, ".primary");
+    wait(
+        panel,
+        "document.querySelector('.summary.keychain .name').textContent==='Editing'",
+    );
+    wait(editor,"document.querySelector('.secret:last-child input').value==='NEW_KEY' && !!document.querySelector('.secret:last-child .register')");
+    click(editor, ".secret:last-child > button:last-child");
+    eval(
+        editor,
+        "document.querySelector('.title input').value='Vault';true",
+    );
+    click(editor, ".primary");
+    wait(
+        panel,
+        "document.querySelector('.summary.keychain .name').textContent==='Vault'",
+    );
+    eval(editor,"document.querySelector('.title input').value='Discard';document.querySelector('.title input').dispatchEvent(new Event('input',{bubbles:true}));true");
+    click(editor, "#home");
+    click(editor, "dialog .danger");
+    wait(editor, "!!document.querySelector('.dashboard')");
+    click(editor, "nav .keychain .pick");
+    wait(editor,"document.querySelector('.title input')?.value==='Vault' && !!document.querySelector('.unregister')");
+    println!("PASS: live Keychain updates, draft name and rows, reopen, save and discard");
+}
+
+fn check_plain_editor(editor: &WebviewWindow, panel: &WebviewWindow) {
+    wait(editor,"!!document.querySelector('.reveal-plain') && !document.querySelector('.pair textarea') && document.querySelector('.set-help').textContent.includes('평문')");
+    for window in [editor, panel] {
+        window
+            .eval(
+                r#"(function probe() { window.__TAURI_INTERNALS__.invoke("snapshot").then(({rows})=>{
+            const v=rows[0].data.variables[0];
+            window.noPlainValue=v.key==="DB_PASSWORD" && !("value" in v);
+            window.plainId=rows[0].id;
+        }).catch(e=>{if(e==="SESSION_BUSY")setTimeout(probe,100)}) })()"#,
+            )
+            .unwrap();
+        wait(window, "window.noPlainValue===true");
+    }
+    panel.eval(r#"window.__TAURI_INTERNALS__.invoke("plain_value",{id:window.plainId,key:"DB_PASSWORD"}).catch(e=>window.deniedPlain=String(e).includes("설정 관리"))"#).unwrap();
+    wait(panel, "window.deniedPlain===true");
+    // 값 열람 없이 이름만 바꿔도 원문이 보존되어야 한다.
+    eval(
+        editor,
+        "document.querySelector('.title input').value='Renamed';true",
+    );
+    click(editor, ".primary");
+    wait(
+        panel,
+        "!!document.querySelector('.toggle[aria-label=Renamed]')",
+    );
+    click(editor, ".reveal-plain");
+    wait(
+        editor,
+        r#"document.querySelector('.pair textarea')?.value==='Bearer simulated-only\nexample'"#,
+    );
+    eval(editor,"document.querySelector('.title input').value='Session';document.querySelector('.pair textarea').value='changed placeholder';true");
+    click(editor, ".primary");
+    wait(
+        panel,
+        "!!document.querySelector('.toggle[aria-label=Session]')",
+    );
+    click(editor, ".reveal-plain");
+    wait(
+        editor,
+        "document.querySelector('.pair textarea')?.value==='changed placeholder'",
+    );
+    click(editor, ".pair button");
+    wait(editor, "document.querySelector('.pair textarea').hidden");
+    println!("PASS: plain choice, hidden snapshots, manager-only reveal, rename and value edit");
 }

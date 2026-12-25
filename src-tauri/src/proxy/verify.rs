@@ -74,11 +74,11 @@ fn exchange(manager: &Manager, server: &TcpListener, port: u16) -> Check<()> {
 }
 
 pub fn run() -> Check<()> {
+    let dir = tempfile::tempdir()?;
     let before = route()?;
-    if present(VIP)? || local(&before) {
+    if present(dir.path(), VIP)? || local(&before) {
         return Err("기존 로컬 주소 또는 경로가 있어 중단했습니다.".into());
     }
-    let dir = tempfile::tempdir()?;
     let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     server.set_nonblocking(true)?;
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
@@ -87,7 +87,7 @@ pub fn run() -> Check<()> {
     let set = Set {
         id: "probe".into(),
         name: "probe".into(),
-        data: Data::Proxy {
+        data: crate::config::Data::Proxy {
             all_programs: true,
             program: String::new(),
             vip: VIP.to_string(),
@@ -104,7 +104,7 @@ pub fn run() -> Check<()> {
             .and_then(|()| exchange(&manager, &server, port));
         // Always attempt cleanup, also after failed bind, failed routing or timeout.
         manager.stop(dir.path(), "probe")?;
-        if present(VIP)? || route()? != before {
+        if present(dir.path(), VIP)? || route()? != before {
             return Err("VIP 또는 원래 경로 복원 확인 필요".into());
         }
         println!("OFF: 임시 주소 없음 · 원래 경로 일치");

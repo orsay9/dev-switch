@@ -22,9 +22,12 @@ open src-tauri/target/debug/bundle/macos/DevSwitch.app
 
 ## 빌드 산출물 정리
 
-저장소 루트에서 `npm run clean`을 실행한다. Rust 빌드 결과와 로컬 앱 번들·배포 ZIP, Tauri 생성 스키마, 프런트엔드 빌드 결과와 Vite 캐시를 삭제한다. 설치된 의존성과 사용자 설정은 유지한다.
+저장소 루트에서 빌드와 개발 서버를 중지한 뒤 실행한다. 아래 디렉터리의 **내용 전체**가 지워지므로 사용자 파일을 두지 않는다.
 
-Rust 산출물만 정리하려면 `cargo clean --manifest-path src-tauri/Cargo.toml`을 사용한다.
+- `npm run clean:rust`는 `src-tauri/target`만 제거한다. 이 안의 앱 번들과 ZIP도 포함한다.
+- `npm run clean`은 위 경로에 더해 `dist`, `src-tauri/gen/schemas`, `node_modules/.vite`, `node_modules/.vite-temp`를 제거한다. 나머지 의존성은 유지한다.
+
+정리 스크립트는 Cargo를 호출하지 않는다. `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` 및 Cargo 설정에서 지정한 다른 위치는 그대로 둔다. 지정 경로나 프로젝트 안의 상위 경로가 심볼릭 링크이거나 디렉터리가 아니면 삭제 전에 중단한다. `npm run test:clean`은 임시 프로젝트와 가짜 공유 경로에서 두 명령을 검증한다.
 
 ## 기본 검사
 
@@ -56,7 +59,9 @@ APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app --features smoke -
 ./src-tauri/target/release/bundle/macos/DevSwitchSmoke.app/Contents/MacOS/devswitch
 ```
 
-로그인한 macOS 데스크톱에서 실행한다. [smoke 테스트](../src-tauri/src/smoke.rs)는 임시 홈과 모의 저장소를 사용하고 앱 자체에 합성 클릭을 보낸다. 창 전환, 네 종류의 세트 관리, 순서 저장, 종료와 재시작 후 복원을 검사한다. 실제 관리자 인증이나 IDE에서의 전달을 검증하지는 않는다.
+로그인한 macOS 데스크톱에서 실행한다. [smoke 테스트](../src-tauri/src/smoke.rs)는 임시 홈과 모의 저장소를 사용하고 앱 자체에 합성 클릭을 보낸다. 창 전환, 네 종류의 세트 관리, 순서 저장, 종료와 재시작 후 복원을 검사한다. 모의 일반 변수로 이름·값에 따른 차단 없이 저장하고 두 창의 기본 응답에 값이 없는지 검사한다. 관리 창에서만 개별 열람·수정이 가능하고 활성 상태에서는 값의 수정이 제한되는지 확인한다. 모의 Keychain을 등록됨·항목 없음·조회 불가로 바꾸고 창을 다시 열어 미저장 이름과 추가·삭제한 행, 작업 버튼, 저장·취소를 검사한다. 모의 인증을 대기시킨 동안 두 창에서 16회씩 조회하고 로컬 TCP 중계로 4회 왕복한다. 2초의 읽기 제한과 전체 응답 4초를 기준으로 종료 요청 거부, 인증 취소 후 대기 중인 변경 완료도 확인한다. 실제 관리자 인증이나 IDE에서의 전달을 검증하지는 않는다.
+
+전환 창은 클릭 전 아이콘 위치를 기준으로 검사한다. 창이 열렸을 때 AppKit의 활성 Space와 실제 노출 상태를 확인하고, 닫혔을 때 부모 패널이 분리됐는지 검사한다. 기본 smoke 검사는 다른 앱을 전체 화면으로 만들지 않는다. 별도 전체 화면 검사에서는 관리 창을 열어 둔 경우와 닫은 경우를 모두 확인한다. 다른 앱을 전체 화면으로 전환한 뒤 메뉴 막대 아이콘을 눌러 원래 화면이 유지되고 같은 모니터의 아이콘 아래에 전환 창이 보이는지 확인한다. 다시 클릭하거나 Escape로 닫은 뒤 일반 데스크톱에서도 반복한다.
 
 일반 릴리스는 `npm run build:mac`으로 다시 빌드한다. 이 명령은 로컬 ad-hoc 서명을 적용하고 `codesign --verify --deep --strict`로 번들을 검사한다. 빌드 결과물은 [설치 안내](../README.md#설치와-실행)를 참고한다.
 

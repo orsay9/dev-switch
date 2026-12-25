@@ -1,3 +1,7 @@
+mod snapshot;
+mod variables;
+pub use snapshot::Snapshot;
+use variables::{check_variable_name, plain_variables, read_journal};
 pub mod secrets;
 pub mod zsh;
 use crate::{
@@ -34,110 +38,7 @@ pub struct Session<E> {
     _lock: File,
 }
 
-fn read_journal(dir: &std::path::Path) -> Result<Journal> {
-    match crate::config::read_state(&dir.join("recovery.json")) {
-        Ok(raw) => serde_json::from_slice(&raw)
-            .map_err(|_| "복원 기록 손상 · 자동 변경을 중단했습니다.".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Journal::new()),
-        Err(_) => Err("복원 기록을 읽지 못했습니다.".into()),
-    }
-}
-
-// Apply new heuristics to saves and ON, not to reading or restoring old sets.
-fn check_plain(set: &Set) -> Result<()> {
-    let Data::Environment { variables } = &set.data else {
-        return Ok(());
-    };
-    for variable in variables {
-        let crate::config::Variable::Plain { key, value } = variable else {
-            continue;
-        };
-        let name = key.to_ascii_uppercase().replace('_', "");
-        let text = value.trim();
-        let credentials = text.split_once("://").is_some_and(|(_, rest)| {
-            rest.split(['/', '?', '#']).next().is_some_and(|host| {
-                host.split_once('@')
-                    .is_some_and(|(user, _)| user.contains(':'))
-            })
-        });
-        if [
-            "PRIVATEKEY",
-            "ACCESSKEY",
-            "AUTHORIZATION",
-            "PASSPHRASE",
-            "SIGNINGKEY",
-        ]
-        .iter()
-        .any(|part| name.contains(part))
-            || key.split('_').any(|part| part.eq_ignore_ascii_case("pwd"))
-            || text
-                .get(..7)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
-            || (text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----"))
-            || credentials
-        {
-            return Err(
-                "인증 정보로 보이는 항목입니다. 일반 변수 대신 Keychain을 사용하세요.".into(),
-            );
-        }
-    }
-    Ok(())
-}
-
-fn entries(set: &Set) -> Result<BTreeMap<String, String>> {
-    if set.locked() || !matches!(set.data, Data::Environment { .. }) {
-        return Err("Mac 세션은 일반 환경변수만 지원합니다.".into());
-    }
-    let mut vars = BTreeMap::new();
-    for (label, value) in set.entries()? {
-        let key = label.strip_prefix("env:").ok_or("환경변수만 지원합니다.")?;
-        let upper = key.to_ascii_uppercase();
-        if [
-            "TOKEN",
-            "SECRET",
-            "PASSWORD",
-            "PASSWD",
-            "API_KEY",
-            "APIKEY",
-            "PRIVATE_KEY",
-            "CREDENTIAL",
-        ]
-        .iter()
-        .any(|s| upper.contains(s))
-        {
-            return Err(
-                "인증 정보는 일반 변수에 등록할 수 없습니다. Keychain을 사용하세요.".into(),
-            );
-        }
-        if matches!(
-            upper.as_str(),
-            "PATH"
-                | "HOME"
-                | "SHELL"
-                | "USER"
-                | "TMPDIR"
-                | "ENV"
-                | "BASH_ENV"
-                | "ZDOTDIR"
-                | "JAVA_TOOL_OPTIONS"
-                | "JDK_JAVA_OPTIONS"
-                | "_JAVA_OPTIONS"
-                | "NODE_OPTIONS"
-        ) || upper.starts_with("DYLD_")
-        {
-            return Err(format!(
-                "{key} · 실행 환경을 변경하는 키는 지원하지 않습니다."
-            ));
-        }
-        vars.insert(key.into(), value);
-    }
-    Ok(vars)
-}
-
 impl<E: Environment> Session<E> {
-    pub fn zsh_status(&self, home: &std::path::Path) -> Result<zsh::LinkState> {
-        zsh::status(&self.path, home)
-    }
     pub fn configure_zsh(&self, home: &std::path::Path, enable: bool) -> Result<()> {
         if enable {
             self.check_config()?;
@@ -149,7 +50,7 @@ impl<E: Environment> Session<E> {
     pub fn has_records(&self) -> bool {
         !self.proxies.ids().is_empty()
             || !self.journal.is_empty()
-            || !self.hosts.ids().is_ok_and(|ids| ids.is_empty())
+            || self.hosts.needs_recovery().unwrap_or(true)
     }
     pub fn open(path: PathBuf, env: E) -> Result<Self> {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -184,6 +85,8 @@ impl<E: Environment> Session<E> {
             .map_err(|_| "세션 잠금 실패")?;
         lock.try_lock()
             .map_err(|_| "다른 DevSwitch가 실행 중입니다. 한 앱만 실행하세요.")?;
+        let proxies = crate::proxy::Manager::default();
+        let pending = proxies.pending(&path);
         let file = path.join("config.json");
         let config = match Config::read(&file) {
             Ok(config) => config,
@@ -197,7 +100,10 @@ impl<E: Environment> Session<E> {
                     );
                 }
                 let empty = Config::parse(r#"{"version":1,"sets":[]}"#)?;
-                empty.store(&file)?;
+                // 설정이 유실된 상태에서는 읽기 전용으로 잔여 VIP를 보여 준다.
+                if pending.is_ok_and(|ips| ips.is_empty()) {
+                    empty.store(&file)?;
+                }
                 empty
             }
             _ => {
@@ -214,7 +120,7 @@ impl<E: Environment> Session<E> {
         let journal = read_journal(&path)?;
         let mut owned = HashSet::new();
         for (id, records) in &journal {
-            let vars = entries(
+            let vars = plain_variables(
                 config
                     .sets
                     .iter()
@@ -231,7 +137,7 @@ impl<E: Environment> Session<E> {
         }
         Ok(Self {
             hosts: crate::hosts::Hosts::open(&path)?,
-            proxies: Default::default(),
+            proxies,
             config,
             vault: secrets::Vault::default(),
             path,
@@ -240,17 +146,6 @@ impl<E: Environment> Session<E> {
             errors: BTreeMap::new(),
             _lock: lock,
         })
-    }
-
-    fn persist(&self) -> Result<()> {
-        let write = || -> std::io::Result<()> {
-            let tmp = tempfile::NamedTempFile::new_in(&self.path)?;
-            serde_json::to_writer(tmp.as_file(), &self.journal)?;
-            tmp.as_file().sync_all()?;
-            tmp.persist(self.path.join("recovery.json"))?;
-            Ok(())
-        };
-        write().map_err(|_| "복원 기록 저장 실패 · 디스크 확인 후 다시 시도하세요.".into())
     }
 
     fn find(&self, id: &str) -> Result<&Set> {
@@ -282,11 +177,13 @@ impl<E: Environment> Session<E> {
         } else {
             Some(self.find(&id)?)
         };
+        if old.is_some_and(|set| matches!(set.data, Data::Environment { .. }) && !set.locked()) {
+            self.check_journal()?;
+        }
         secrets::prepare(old, &mut draft)?;
         if let Some(set) = &draft {
             if matches!(set.data, Data::Environment { .. }) {
                 secrets::validate(set)?;
-                check_plain(set)?;
             }
         }
         if id.is_empty() {
@@ -296,12 +193,12 @@ impl<E: Environment> Session<E> {
             if matches!(old.data, Data::Proxy { .. }) {
                 self.proxies.recovered(&self.path, old)?;
             }
-            if (self.proxies.contains(&id)
-                || self.journal.contains_key(&id)
-                || (matches!(old.data, Data::Hosts { .. }) && self.hosts.ids()?.contains(&id)))
-                && draft.as_ref().is_none_or(|s| s.data != old.data)
-            {
-                return Err("먼저 세트를 끄고 복원 상태를 확인하세요.".into());
+            if draft.as_ref().is_none_or(|s| s.data != old.data) {
+                let protected_host = matches!(old.data, Data::Hosts { .. })
+                    && self.hosts.status(&self.config)?.protected.contains(&id);
+                if self.proxies.contains(&id) || self.journal.contains_key(&id) || protected_host {
+                    return Err("먼저 세트를 끄고 복원 상태를 확인하세요.".into());
+                }
             }
             if let Some(new) = draft {
                 if new.id != id {
@@ -329,93 +226,18 @@ impl<E: Environment> Session<E> {
         Ok(())
     }
 
-    pub fn rows(&self) -> Result<Vec<serde_json::Value>> {
-        let session = if self.journal.is_empty() {
-            None
-        } else {
-            self.env.session().ok()
-        };
-        let mut rows = Vec::new();
-        let status = self
-            .config
+    fn has_hosts_sets(&self) -> bool {
+        self.config
             .sets
             .iter()
             .any(|s| matches!(s.data, Data::Hosts { .. }))
-            .then(|| self.hosts.status(&self.config));
-        let recorded = self.hosts.ids().unwrap_or_default();
-        for set in &self.config.sets {
-            if matches!(set.data, Data::Proxy { .. }) {
-                let enabled = self.proxies.contains(&set.id);
-                let issue = if enabled && !self.proxies.healthy(&set.id) {
-                    Some("VIP 변경 또는 중계 중단 · 해제를 재시도하세요.".to_owned())
-                } else {
-                    self.proxies.recovered(&self.path, set).err()
-                };
-                let unsupported = crate::proxy::Plan::new(set).err();
-                rows.push(serde_json::json!({
-                    "id":set.id,"name":set.name,"kind":"proxy","data":set.data,
-                    "enabled":enabled,"attention":issue.is_some(),"switchable":unsupported.is_none(),
-                    "message":issue.or(unsupported).or_else(||self.errors.get(&set.id).cloned())
-                }));
-                continue;
-            }
-            if matches!(set.data, Data::RetiredTcp { .. }) {
-                continue;
-            }
-            if matches!(set.data, Data::Hosts { .. }) {
-                let (enabled, issue) = match status.as_ref().unwrap() {
-                    Ok(ids) => (ids.contains(&set.id), None),
-                    Err(reason) => (recorded.contains(&set.id), Some(reason)),
-                };
-                rows.push(serde_json::json!({
-                    "id":set.id,"name":set.name,"kind":"hosts","data":set.data,
-                    "enabled":enabled,"attention":issue.is_some(),"message":issue.or(self.errors.get(&set.id))
-                }));
-                continue;
-            }
-            let active = self.journal.get(&set.id);
-            let mut issues = Vec::new();
-            if let Some(records) = active {
-                for (key, r) in records {
-                    let reason = if session.as_ref() != Some(&r.session) {
-                        "세션 불일치"
-                    } else if !r.confirmed {
-                        "쓰기 미확인"
-                    } else {
-                        match self.env.read(key) {
-                            Ok(Some(value)) if value == r.written => continue,
-                            Ok(_) => "외부 변경",
-                            Err(_) => "조회 실패",
-                        }
-                    };
-                    issues.push(format!("{key}: {reason}"));
-                }
-                if records.len() != entries(set)?.len() {
-                    issues.push("일부만 적용됨".into());
-                }
-            }
-            let message = if set.locked() {
-                Some("Keychain 관리 전용입니다. 일반 변수는 별도 세트에서 전환하세요.".into())
-            } else if issues.is_empty() {
-                self.errors.get(&set.id).cloned()
-            } else {
-                Some(format!(
-                    "{} · 설정 관리에서 복원 상태를 확인하세요.",
-                    issues.join(", ")
-                ))
-            };
-            rows.push(serde_json::json!({
-                "id":set.id,"name":set.name,"kind":"environment","data":self.view(set)?,
-                "enabled":active.is_some(),"attention":!issues.is_empty(),"message":message
-            }));
-        }
-        Ok(rows)
     }
 
     pub fn switch(&mut self, id: &str, target: bool) -> Result<()> {
         if matches!(self.find(id)?.data, Data::Proxy { .. }) {
             self.errors.remove(id);
             if !target {
+                self.proxies.recovered(&self.path, self.find(id)?)?;
                 return self.proxies.stop(&self.path, id);
             }
             self.check_config()?;
@@ -465,217 +287,54 @@ impl<E: Environment> Session<E> {
         result
     }
 
-    fn check_journal(&self) -> Result<()> {
-        if read_journal(&self.path)? != self.journal {
-            return Err("복원 기록이 외부에서 변경됐습니다. 원본을 확인하세요.".into());
-        }
-        Ok(())
-    }
-
-    fn enable(&mut self, id: &str) -> Result<()> {
-        check_plain(self.find(id)?)?;
-        let session = self.env.session()?;
-        let vars = entries(self.find(id)?)?;
-        if let Some(records) = self.journal.get(id) {
-            let matches = records.len() == vars.len()
-                && records.iter().all(|(key, r)| {
-                    r.confirmed
-                        && r.session == session
-                        && self
-                            .env
-                            .read(key)
-                            .is_ok_and(|v| v.as_ref() == Some(&r.written))
-                });
-            return if matches {
-                Ok(())
-            } else {
-                Err("미해결 기록이 있습니다. 상태를 확인하세요.".into())
-            };
-        }
-        let mut plan = Vec::new();
-        for (key, value) in vars {
-            if let Some((owner, _)) = self
-                .journal
-                .iter()
-                .find(|(_, items)| items.contains_key(&key))
-            {
-                return Err(format!(
-                    "{key} · ‘{}’을 먼저 꺼주세요.",
-                    self.find(owner)?.name
-                ));
-            }
-            let before = self.env.read(&key)?;
-            if before.as_ref().is_some_and(|s| !s.is_empty()) {
-                return Err(format!("{key} · 기존 값 보호를 위해 덮어쓰지 않았습니다."));
-            }
-            plan.push((key, value, before));
-        }
-        for (key, value, before) in plan {
-            let mut command_succeeded = false;
-            let mut apply = || -> Result<()> {
-                self.journal.entry(id.into()).or_default().insert(
-                    key.clone(),
-                    Record {
-                        session: session.clone(),
-                        empty: before.is_some(),
-                        confirmed: false,
-                        written: value.clone(),
-                    },
-                );
-                self.persist()?;
-                if self.env.read(&key)? != before {
-                    return Err(format!("{key} 외부 변경"));
-                }
-                self.env.write(&key, Some(&value))?;
-                command_succeeded = true;
-                if self.env.read(&key)?.as_ref() != Some(&value) {
-                    return Err(format!("{key} 적용 미확인"));
-                }
-                self.journal
-                    .get_mut(id)
-                    .unwrap()
-                    .get_mut(&key)
-                    .unwrap()
-                    .confirmed = true;
-                self.persist()
-            };
-            if let Err(reason) = apply() {
-                // 명령 실패 시 쓰지 않은 키는 복원 대상에서 제외한다.
-                if let Ok(now) = self.env.read(&key) {
-                    if now == before {
-                        self.remove(id, &key);
-                    } else if command_succeeded && now.as_ref() == Some(&value) {
-                        // 첫 검증 조회만 실패했다면, 재조회로 소유가 확인된 키도 복원한다.
-                        self.journal
-                            .get_mut(id)
-                            .unwrap()
-                            .get_mut(&key)
-                            .unwrap()
-                            .confirmed = true;
-                    }
-                }
-                let outcome = if self.restore(id).is_ok() && self.persist().is_ok() {
-                    "이전 상태 확인 완료"
-                } else {
-                    "복원 확인 필요"
-                };
-                return Err(format!("{key} 적용 실패 · {reason} · {outcome}"));
-            }
-        }
-        Ok(())
-    }
-
-    fn remove(&mut self, id: &str, key: &str) {
-        if let Some(items) = self.journal.get_mut(id) {
-            items.remove(key);
-            if items.is_empty() {
-                self.journal.remove(id);
-            }
-        }
-    }
-
-    fn restore(&mut self, id: &str) -> Result<()> {
-        let Some(items) = self.journal.get(id).cloned() else {
-            return Ok(());
-        };
-        let session = self.env.session()?;
-        let saved = items.clone();
-        let mut history_failed = false;
-        for (key, r) in items.into_iter().rev() {
-            if r.session != session || !r.confirmed {
-                continue;
-            }
-            let before = r.empty.then(String::new);
-            let Ok(now) = self.env.read(&key) else {
-                continue;
-            };
-            if now.as_ref() != Some(&r.written) {
-                continue;
-            }
-            if now != before && zsh::remember(&self.path, &key, &r).is_err() {
-                // 셸 연동 오류 때문에 로그인 세션 복원까지 중단하지 않는다.
-                history_failed = true;
-            }
-            // 연동 기록을 동기화하는 동안 다른 도구가 바꾼 값은 보호한다.
-            if now != before && !self.env.read(&key).is_ok_and(|v| v == now) {
-                continue;
-            }
-            if now == before
-                || (self.env.write(&key, before.as_deref()).is_ok()
-                    && self.env.read(&key).is_ok_and(|v| v == before))
-            {
-                self.remove(id, &key);
-            }
-        }
-        if let Err(e) = self.persist() {
-            self.journal.insert(id.into(), saved);
-            return Err(e);
-        }
-        if self.journal.contains_key(id) {
-            return Err("확인할 수 없는 항목은 변경하지 않았습니다.".into());
-        }
-        if history_failed {
-            return Err("Mac 세션 복원 완료 · 새 탭 기록 오류로 Terminal을 재시작하세요.".into());
-        }
-        Ok(())
-    }
-
-    pub fn forget(&mut self, id: &str) -> Result<()> {
-        self.check_config()?;
-        self.check_journal()?;
-        let session = self.env.session()?;
-        let items = self.journal.get(id).ok_or("미해결 기록이 없습니다.")?;
-        for (key, r) in items {
-            if r.session == session
-                && r.confirmed
-                && self.env.read(key)?.as_ref() == Some(&r.written)
-            {
-                return Err("먼저 복원을 시도하세요.".into());
-            }
-        }
-        zsh::forget(&self.path, items.keys().cloned())?;
-        let saved = self.journal.remove(id).unwrap();
-        if let Err(e) = self.persist() {
-            self.journal.insert(id.into(), saved);
-            return Err(e);
-        }
-        self.errors.remove(id);
-        Ok(())
-    }
-
     pub fn disable_all(&mut self) -> Result<()> {
         let ids: Vec<_> = self.journal.keys().cloned().collect();
-        let mut failed = usize::from(self.stop_proxies().is_err());
+        let proxy_failed = self.stop_proxies().is_err()
+            || !self
+                .proxies
+                .pending(&self.path)
+                .is_ok_and(|ips| ips.is_empty());
+        let mut failed = 0;
         // 여러 Hosts 세트도 한 번의 인증으로 해제한다.
-        if self
-            .config
-            .sets
-            .iter()
-            .any(|s| matches!(s.data, Data::Hosts { .. }))
-            || !self.hosts.ids().is_ok_and(|ids| ids.is_empty())
-        {
+        let mut global_errors = Vec::new();
+        if self.has_hosts_sets() || self.hosts.needs_recovery().unwrap_or(true) {
             if let Err(reason) = self
                 .check_config()
                 .and_then(|_| self.hosts.change(&self.config, None))
             {
-                for id in self.hosts.ids().unwrap_or_default() {
+                let recorded = self.hosts.ids().unwrap_or_default();
+                if recorded.is_empty() {
+                    global_errors.push(reason.clone());
+                }
+                for id in recorded {
                     self.errors.insert(id, reason.clone());
                     failed += 1;
                 }
-                failed = failed.max(1);
             } else {
                 self.errors.retain(|id, _| self.journal.contains_key(id));
             }
+        } else {
+            // 최초 실행에서는 관리 구간만 확인하고 빈 복원 기록을 만들지 않는다.
+            global_errors.extend(self.hosts.status(&self.config).err());
         }
         for id in ids {
             if self.switch(&id, false).is_err() {
                 failed += 1;
             }
         }
-        if failed == 0 {
+        if proxy_failed {
+            global_errors.push("VIP 회수 미확인 · 주소와 복구 기록을 확인하세요.".into());
+        }
+        if self.check_journal().is_err() {
+            global_errors.push("환경변수 복원 기록을 확인하세요.".into());
+        }
+        if failed > 0 {
+            global_errors.push(format!("{failed}개 세트 확인 필요"));
+        }
+        if global_errors.is_empty() {
             Ok(())
         } else {
-            Err(format!("{failed}개 세트 확인 필요"))
+            Err(global_errors.join(" · "))
         }
     }
 }

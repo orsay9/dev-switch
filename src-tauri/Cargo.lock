@@ -514,10 +514,11 @@ dependencies = [
 
 [[package]]
 name = "devswitch"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cc",
  "libc",
+ "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "serde",

@@ -15,11 +15,13 @@ pub(super) use install::test_block;
 pub use install::{configure, status, LinkState};
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct History {
     session: String,
     keys: BTreeMap<String, Previous>,
 }
 #[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Previous {
     empty: bool,
     fingerprints: BTreeSet<[u8; 32]>,
@@ -101,7 +103,7 @@ fn changes(
     let keys: BTreeSet<_> = active.keys().chain(history.keys.keys()).collect();
     let mut output = Vec::new();
     for key in keys {
-        if !valid_key(key) {
+        if !valid_key(key) || super::check_variable_name(key).is_err() {
             continue;
         }
         let current = inherited(key);
@@ -227,6 +229,26 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_plain_values_reach_new_tabs_but_execution_controls_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = "Bearer simulated-only-42";
+        let record =
+            serde_json::json!({"confirmed":true,"session":"login","empty":false,"written":fake});
+        let journal =
+            serde_json::json!({"set":{"API_TOKEN":record,"PATH":record,"DYLD_TEST":record}});
+        fs::write(dir.path().join("recovery.json"), journal.to_string()).unwrap();
+        assert_eq!(
+            changes(&Mock("login", Some(fake)), dir.path(), |_| None).unwrap(),
+            b"set\0API_TOKEN\0Bearer simulated-only-42\0"
+        );
+        assert!(
+            changes(&Mock("login", Some("outside")), dir.path(), |_| None)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn actual_zsh_reads_literals_before_user_settings() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
@@ -254,15 +276,20 @@ mod tests {
             assert!(!home.join("DANGER").exists());
         }
         fs::write(&bridge, b"#!/bin/sh\n/usr/bin/touch DANGER\n").unwrap();
-        let out = Command::new("/bin/zsh")
-            .env_clear()
-            .env("HOME", home)
-            .env("ZDOTDIR", home)
-            .current_dir(home)
-            .args(["-ic", "[[ $DEVSWITCH_USER == mine ]]"])
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        assert!(!home.join("DANGER").exists());
+        for missing in [false, true] {
+            if missing {
+                fs::remove_file(&bridge).unwrap();
+            }
+            let out = Command::new("/bin/zsh")
+                .env_clear()
+                .env("HOME", home)
+                .env("ZDOTDIR", home)
+                .current_dir(home)
+                .args(["-ic", "[[ $DEVSWITCH_USER == mine ]]"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert!(!home.join("DANGER").exists());
+        }
     }
 }

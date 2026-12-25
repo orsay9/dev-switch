@@ -83,6 +83,15 @@ impl Vault {
         #[cfg(any(test, feature = "smoke"))]
         {
             let _ = (key, Operation::Status);
+            #[cfg(feature = "smoke")]
+            if let Some(dir) = std::env::var_os("DEVSWITCH_SMOKE_DIR") {
+                let path = std::path::PathBuf::from(dir).join("mock-vault");
+                match std::fs::read_to_string(path).as_deref() {
+                    Ok("missing") => return Ok(false),
+                    Ok("unknown") => return Err(ERROR.into()),
+                    _ => {}
+                }
+            }
             if self.denied {
                 return Err(ERROR.into());
             }
@@ -117,20 +126,13 @@ impl Vault {
 }
 
 pub(super) fn validate(set: &Set) -> Result<()> {
-    if !set.locked() {
-        return entries(set).map(|_| ());
-    }
-    set.entries()?;
-    for (key, r) in secrets(set) {
-        if r != EMPTY {
-            account(&set.id, key, r)?;
-        }
-    }
-    let mut plain = set.clone();
-    if let Data::Environment { variables } = &mut plain.data {
-        variables.retain(|v| matches!(v, Variable::Plain { .. }));
-        if !variables.is_empty() {
-            entries(&plain)?;
+    for (key, variable) in set.variables()? {
+        match variable {
+            Variable::Keychain { secret_ref, .. } if secret_ref != EMPTY => {
+                account(&set.id, key, secret_ref)?;
+            }
+            Variable::Plain { .. } => check_variable_name(key)?,
+            _ => {}
         }
     }
     Ok(())
@@ -144,11 +146,23 @@ pub(super) fn prepare(old: Option<&Set>, draft: &mut Option<Set>) -> Result<()> 
     }) = draft
     {
         for v in variables {
-            if let Variable::Keychain { key, secret_ref } = v {
-                if !secret_ref.is_empty() {
-                    return Err("외부 Keychain 참조를 지정할 수 없습니다.".into());
+            match v {
+                Variable::KeepPlain { key } => {
+                    let value = old
+                        .ok_or("기존 세트를 찾을 수 없습니다.")?
+                        .plain_value(key)?;
+                    *v = Variable::Plain {
+                        key: std::mem::take(key),
+                        value: value.to_owned(),
+                    };
                 }
-                *secret_ref = refs.remove(key.as_str()).unwrap_or(EMPTY).into();
+                Variable::Keychain { key, secret_ref } => {
+                    if !secret_ref.is_empty() {
+                        return Err("외부 Keychain 참조를 지정할 수 없습니다.".into());
+                    }
+                    *secret_ref = refs.remove(key.as_str()).unwrap_or(EMPTY).into();
+                }
+                Variable::Plain { .. } => {}
             }
         }
     }
@@ -166,7 +180,10 @@ impl<E: Environment> Session<E> {
         let mut visible = Vec::new();
         for v in variables {
             match v {
-                Variable::Plain { .. } => visible.push(serde_json::json!(v)),
+                Variable::Plain { key, .. } => {
+                    visible.push(serde_json::json!({"source":"plain","key":key,"redacted":true}));
+                }
+                Variable::KeepPlain { .. } => return Err("일반 변수 값이 없습니다.".into()),
                 Variable::Keychain { key, secret_ref } => {
                     let mut lookup = None;
                     let state = if secret_ref == EMPTY {

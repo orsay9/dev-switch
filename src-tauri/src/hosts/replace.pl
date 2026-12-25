@@ -2,7 +2,8 @@
 # connection, with no path, shell command or executable supplied by the client.
 use strict;
 use warnings;
-use Digest::SHA qw(sha256_hex);
+use Digest::SHA qw(sha256 sha256_hex);
+use Errno qw(ENOENT);
 use Fcntl qw(:flock);
 use IO::Handle;
 use File::Temp ();
@@ -43,25 +44,50 @@ sub read_bytes {
     return scalar <$in> // '';
 }
 sub metadata {
-    my ($path)=@_;
+    my ($path,$legacy)=@_;
     my @s=lstat($path);
     die unless @s && -f _ && $s[3]==1 && $s[4]==$> && !($s[2]&0022);
     open my $ls,'-|','/bin/ls','-ledn',$path or die;
     scalar <$ls> or die;
     my @acl=<$ls>;
     close $ls or die;
+    # A v0.1.0 record has no baseline against which to compare an ACL.
+    die if $legacy && @acl;
     return join(':',@s[2,4,5],@acl);
 }
-sub replace_block {
-    my ($hash,$start,$length,$hex)=@_;
-    my $block=pack("H*",$hex);
-    my $meta=metadata($file);
+sub locked_hosts {
+    my ($hash,$permissions)=@_;
+    my $legacy=$permissions eq 'legacy';
+    my $meta=metadata($file,$legacy);
+    die unless $legacy || sha256_hex($meta) eq $permissions;
     open my $lock,'<',$file or die;
     flock($lock,LOCK_EX|LOCK_NB) or die;
-    my $inode=(stat $lock)[1];
-    die if -s $file > 8*1024*1024;
+    die if -s $file > 8*1024*1024 || (stat $lock)[1]!=(stat $file)[1];
     my $old=read_bytes($file);
-    die unless sha256_hex($old) eq $hash && $start+$length<=length($old);
+    die unless sha256_hex($old) eq $hash;
+    return ($lock,$meta,$old);
+}
+sub vault_exists {
+    my @v=lstat($vault);
+    return 0 if !@v && $! == ENOENT;
+    die unless @v && -d _ && $v[4]==$> && !($v[2]&0077);
+    return 1;
+}
+sub verify_only {
+    my ($lock,$meta,$old)=locked_hosts(@_);
+    if (vault_exists()) {
+        # A dangling symlink or a failed lookup is not proof of cleanup.
+        my @previous=lstat("$vault/previous");
+        die if @previous || $! != ENOENT;
+    }
+    die unless metadata($file) eq $meta && (stat $file)[1]==(stat $lock)[1] && read_bytes($file) eq $old;
+}
+sub replace_block {
+    my ($hash,$permissions,$start,$length,$hex)=@_;
+    my $block=pack("H*",$hex);
+    my ($lock,$meta,$old)=locked_hosts($hash,$permissions);
+    my $inode=(stat $lock)[1];
+    die unless $start+$length<=length($old);
     die unless valid(substr($old,$start,$length)) && valid($block);
     die if !$length && $start!=length($old);
     if ($start && substr($old,$start-1,1) ne "\n") {
@@ -74,8 +100,7 @@ sub replace_block {
     die if length($new)>8*1024*1024;
     umask 0077;
     mkdir($vault,0700) unless -e $vault;
-    my @v=lstat($vault);
-    die unless @v && -d _ && $v[4]==$> && !($v[2]&0077);
+    die unless vault_exists();
     my $tmp=File::Temp->newdir('write-XXXXXXXX',DIR=>$vault,CLEANUP=>1);
     my $copy="$tmp/hosts";
     system('/bin/cp','-p',$file,$copy)==0 or die;
@@ -104,10 +129,20 @@ print $peer "R" or die;
 # EOF also covers abrupt GUI termination. No reconnection or daemon.
 while (defined(my $line=<$peer>)) {
     if ($line eq "ping\n") { print $peer "R" or last; next; }
-    last unless length($line)<=65632 &&
-        $line =~ /\A([a-f0-9]{64}) ([0-9]{1,8}) ([0-9]{1,8}) ([a-f0-9]*)\n\z/;
-    my @request=($1,$2,$3,$4);
-    last if length($request[3])>65536 || length($request[3])%2;
+    if ($line eq "permissions\n") {
+        my $digest=eval { sha256(metadata($file)) };
+        print $peer (defined($digest) ? "Y".$digest : "N") or last;
+        next;
+    }
+    if ($line =~ /\Averify ([a-f0-9]{64}) ([a-f0-9]{64}|legacy)\n\z/) {
+        my $ok=eval { verify_only($1,$2); 1 };
+        print $peer ($ok ? "Y" : "N") or last;
+        next;
+    }
+    last unless length($line)<=65700 &&
+        $line =~ /\A([a-f0-9]{64}) ([a-f0-9]{64}) ([0-9]{1,8}) ([0-9]{1,8}) ([a-f0-9]*)\n\z/;
+    my @request=($1,$2,$3,$4,$5);
+    last if length($request[4])>65536 || length($request[4])%2;
     my $ok=eval { replace_block(@request); 1 };
     print $peer ($ok ? "Y" : "N") or last;
 }

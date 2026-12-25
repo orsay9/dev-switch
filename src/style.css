@@ -236,6 +236,16 @@ textarea {
 .pair {
   margin-bottom: 8px;
 }
+.pair textarea {
+  height: auto;
+  min-height: 34px;
+  background: white;
+}
+.pair .reveal-plain {
+  flex: 1;
+  color: var(--green);
+}
+.pair textarea,
 .pair input {
   min-width: 0;
   flex: 1;
@@ -364,6 +374,7 @@ aside nav { margin-bottom: 12px; }
 .dashboard h2 { font-size: 15px; letter-spacing: -.3px; }
 .list-heading button { font-size: 12px; border: 0; padding: 6px 9px; color: #49645b; }
 .set-list { border: 1px solid var(--line); border-radius: 13px; overflow: hidden; }
+.hosts-issue { margin: 0; padding: 14px; background: #fff5ec; }
 .set-line + .set-line { border-top: 1px solid #edf1ef; }
 .set-line { padding: 0 14px; gap: 13px; }
 .set-line:hover { background: #f6faf8; }

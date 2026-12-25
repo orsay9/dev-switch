@@ -35,6 +35,12 @@ impl Environment for Fake {
     }
 }
 
+impl Session<Fake> {
+    fn rows(&self) -> Result<Vec<serde_json::Value>> {
+        Ok(self.snapshot(&self.path)?.rows)
+    }
+}
+
 fn set(id: &str, items: &[(&str, &str)]) -> Set {
     Set {
         id: id.into(),
@@ -119,31 +125,31 @@ fn proxy_drafts_scope_conflicts_and_never_enable_a_listener() {
         },
     };
     let draft = rule("com.example.client", "DB.Example.test.", 3306);
-    let key = draft.entries().unwrap();
+    let key = draft.proxy_rule().unwrap();
     assert_eq!(
         key,
         rule("com.example.client", "db.example.test", 3306)
-            .entries()
+            .proxy_rule()
             .unwrap()
     );
     assert_ne!(
         key,
         rule("com.example.other", "db.example.test", 3306)
-            .entries()
+            .proxy_rule()
             .unwrap()
     );
     assert_ne!(
         key,
         rule("com.example.client", "db.example.test", 3307)
-            .entries()
+            .proxy_rule()
             .unwrap()
     );
     assert!(rule("com.example.client", "192.0.2.9", 3306)
-        .entries()
+        .proxy_rule()
         .is_ok());
-    assert!(rule("*", "192.0.2.9", 3306).entries().is_err());
+    assert!(rule("*", "192.0.2.9", 3306).proxy_rule().is_err());
     assert!(rule("com.example.client", "*.test", 3306)
-        .entries()
+        .proxy_rule()
         .is_err());
     session.edit("".into(), Some(draft)).unwrap();
     assert!(session.switch("draft", true).is_err());
@@ -233,13 +239,21 @@ fn never_restore_into_new_login_or_after_unconfirmed_write() {
 }
 
 #[test]
-fn reject_secrets_and_invalid_hosts_before_saving() {
+fn reject_execution_controls_and_invalid_hosts_before_saving() {
     let (_dir, mut s) = fixture();
     for k in [
-        "MY_API_TOKEN",
-        "SERVICE_PASSWORD",
-        "API_KEY",
         "PATH",
+        "home",
+        "SHELL",
+        "USER",
+        "TMPDIR",
+        "ENV",
+        "BASH_ENV",
+        "ZDOTDIR",
+        "JAVA_TOOL_OPTIONS",
+        "JDK_JAVA_OPTIONS",
+        "_JAVA_OPTIONS",
+        "NODE_OPTIONS",
         "DYLD_INSERT_LIBRARIES",
     ] {
         assert!(s.edit("".into(), Some(set("bad", &[(k, "fake")]))).is_err());
@@ -387,6 +401,153 @@ fn mac_new_zsh() {
     check(Some(""), Some(DEV));
     s.disable_all().unwrap();
     check(Some(DEV), Some(""));
+}
+
+#[test]
+fn hosts_manual_conflict_does_not_lock_unrelated_sets() {
+    let (dir, mut s) = fixture();
+    let host = |id: &str, addr: &str| Set {
+        id: id.into(),
+        name: id.into(),
+        data: Data::Hosts {
+            content: format!("{addr} {id}.example.test"),
+        },
+    };
+    for id in ["a", "b", "c"] {
+        s.edit("".into(), Some(host(id, "127.0.0.1"))).unwrap();
+    }
+    s.switch("a", true).unwrap();
+    s.switch("c", true).unwrap();
+    let file = dir.path().join("mock-hosts");
+    let original = fs::read_to_string(&file).unwrap();
+    let external = format!("::1 alias A.example.TEST.\n{original}");
+    fs::write(&file, &external).unwrap();
+    let record = dir.path().join("hosts-state.json");
+    let saved = fs::read(&record).unwrap();
+
+    assert!(s.edit("a".into(), None).is_err());
+    s.edit("b".into(), Some(host("b", "127.0.0.2"))).unwrap();
+    let rows = s.rows().unwrap();
+    assert_eq!(rows[1]["attention"], true);
+    assert!(rows[1]["message"]
+        .as_str()
+        .unwrap()
+        .contains("a.example.test"));
+    assert_eq!(rows[1]["editLocked"], true);
+    assert_eq!(rows[2]["attention"], false);
+    assert_eq!(rows[2]["editLocked"], false);
+    assert_eq!(rows[3]["attention"], false);
+    assert_eq!(rows[3]["editLocked"], true);
+    s.edit("b".into(), None).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), external);
+    assert_eq!(fs::read(&record).unwrap(), saved);
+    s.switch("a", false).unwrap();
+    s.disable_all().unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "::1 alias A.example.TEST.\n127.0.0.1 localhost"
+    );
+}
+
+#[test]
+fn hosts_missing_record_protects_the_last_set_across_restart() {
+    let (dir, mut s) = fixture();
+    let mut host = set("host", &[]);
+    host.data = Data::Hosts {
+        content: "127.0.0.1 api.example.test".into(),
+    };
+    s.edit("".into(), Some(host.clone())).unwrap();
+    s.switch("host", true).unwrap();
+    let file = dir.path().join("mock-hosts");
+    let original = fs::read(&file).unwrap();
+    let record = dir.path().join("hosts-state.json");
+    fs::remove_file(&record).unwrap();
+
+    host.name = "renamed".into();
+    s.edit("host".into(), Some(host.clone())).unwrap();
+    let config = dir.path().join("config.json");
+    let saved = fs::read(&config).unwrap();
+    host.data = Data::Hosts {
+        content: "127.0.0.2 api.example.test".into(),
+    };
+    assert!(s.edit("host".into(), Some(host)).is_err());
+    assert!(s.edit("host".into(), None).is_err());
+    assert_eq!(fs::read(&config).unwrap(), saved);
+    drop(s);
+
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    let snapshot = s.snapshot(dir.path()).unwrap();
+    assert_eq!(snapshot.rows[1]["attention"], true);
+    assert_eq!(snapshot.rows[1]["editLocked"], true);
+    assert!(snapshot.hosts_error.is_none());
+    assert!(s.edit("host".into(), None).is_err());
+    assert_eq!(fs::read(&config).unwrap(), saved);
+    s.switch("dev", true).unwrap();
+    assert!(s.disable_all().unwrap_err().contains("Hosts"));
+    assert!(s.env.values.borrow().is_empty());
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert!(!record.exists());
+}
+
+#[test]
+fn hosts_without_sets_still_checks_the_file_on_disable_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    let file = dir.path().join("mock-hosts");
+    let record = dir.path().join("hosts-state.json");
+    let clean = fs::read(&file).unwrap();
+    let snapshot = s.snapshot(dir.path()).unwrap();
+    assert!(snapshot.rows.is_empty());
+    assert!(snapshot.hosts_error.is_none());
+    s.disable_all().unwrap();
+    assert_eq!(fs::read(&file).unwrap(), clean);
+    assert!(!record.exists());
+    drop(s);
+
+    let original =
+        b"127.0.0.1 localhost\n# BEGIN DEVSWITCH\n::1 api.example.test\n# END DEVSWITCH\n";
+    fs::write(&file, original).unwrap();
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    let snapshot = s.snapshot(dir.path()).unwrap();
+    assert!(snapshot.rows.is_empty());
+    let warning = snapshot.hosts_error.unwrap();
+    assert!(warning.contains("소유 기록"));
+    assert_eq!(s.disable_all().unwrap_err(), warning);
+    s.edit("".into(), Some(set("dev", &[("A", "dev")])))
+        .unwrap();
+    s.switch("dev", true).unwrap();
+    assert_eq!(s.disable_all().unwrap_err(), warning);
+    assert!(s.env.values.borrow().is_empty());
+    assert_eq!(
+        s.snapshot(dir.path()).unwrap().hosts_error.unwrap(),
+        warning
+    );
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert!(!record.exists());
+    fs::write(&file, clean).unwrap();
+    assert!(s.snapshot(dir.path()).unwrap().hosts_error.is_none());
+    s.disable_all().unwrap();
+}
+
+#[test]
+fn last_off_verification_without_hosts_sets_still_retries_and_restores_environment() {
+    let (dir, mut s) = fixture();
+    let record = dir.path().join("hosts-state.json");
+    let pending =
+        br#"{"current":{"ids":[],"separator":false,"hash":""},"verify":true,"pending":null}"#;
+    fs::write(&record, pending).unwrap();
+    s.switch("dev", true).unwrap();
+    s.hosts.cancel = true;
+    assert!(s.disable_all().is_err());
+    assert!(s.env.values.borrow().is_empty());
+    assert_eq!(fs::read(&record).unwrap(), pending);
+    drop(s);
+
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    let warning = s.snapshot(dir.path()).unwrap().hosts_error.unwrap();
+    assert!(warning.contains("권한") && warning.contains("백업"));
+    s.disable_all().unwrap();
+    assert!(s.snapshot(dir.path()).unwrap().hosts_error.is_none());
 }
 
 #[test]
@@ -595,7 +756,7 @@ fn proxy_forwards_and_restores_with_fake_alias() {
     s.switch("vip", true).unwrap();
     assert!(s.has_records() && marker.exists());
     assert_eq!(s.rows().unwrap()[1]["attention"], false);
-    assert!(s.switch("same", true).is_err());
+    assert!(s.switch("same", true).unwrap_err().contains("같은 VIP"));
     assert!(s.edit("vip".into(), None).is_err());
     let timeout = Duration::from_secs(3);
     let mut client = TcpStream::connect_timeout(&address, timeout).unwrap();
@@ -648,30 +809,115 @@ fn session_directory_is_private_and_rejects_links_and_duplicate_instances() {
 }
 
 #[test]
-fn sensitive_drafts_do_not_reach_files_errors_or_environment() {
+fn explicit_plain_variables_round_trip_without_name_or_content_filters() {
     let (dir, mut s) = fixture();
-    let path = dir.path().join("config.json");
-    let original = fs::read(&path).unwrap();
-    for (key, value) in [
+    let items = [
+        ("DB_PASSWORD", "example-only"),
+        ("JWT_TOKEN_EXPIRATION", "3600"),
+        ("GOOGLE_APPLICATION_CREDENTIALS", "/example/account.json"),
+        ("AWS_ACCESS_KEY_ID", "sample-id"),
         ("apiKey", "placeholder"),
-        ("DB_PWD", "placeholder"),
-        ("AWS_ACCESS_KEY_ID", "placeholder"),
-        ("HEADER", "Bearer placeholder"),
+        ("DB_PWD", "test-only"),
+        ("HEADER", "Bearer simulated-only-42"),
         ("URL", "https://user:placeholder@example.test"),
-        ("CERT", "-----BEGIN PRIVATE KEY-----"),
-    ] {
-        let error = s
-            .edit("".into(), Some(set("bad", &[(key, value)])))
-            .unwrap_err();
-        assert!(!error.contains(value) && !error.contains(key));
-        assert_eq!(fs::read(&path).unwrap(), original);
+        (
+            "CERT",
+            "-----BEGIN PRIVATE KEY-----\nexample only\n-----END PRIVATE KEY-----",
+        ),
+    ];
+    s.edit("".into(), Some(set("plain", &items))).unwrap();
+    let env = s.env.clone();
+    drop(s);
+    let mut s = Session::open(dir.path().into(), env).unwrap();
+    let snapshot = serde_json::to_string(&s.rows().unwrap()).unwrap();
+    for (_, value) in items {
+        assert!(!snapshot.contains(value));
     }
+    assert_eq!(s.rows().unwrap()[1]["attention"], false);
+    s.switch("plain", true).unwrap();
+    for (key, value) in items {
+        assert_eq!(s.env.read(key).unwrap().as_deref(), Some(value));
+    }
+    let env = s.env.clone();
+    drop(s);
+    let mut s = Session::open(dir.path().into(), env).unwrap();
+    s.disable_all().unwrap();
+    assert!(s.env.values.borrow().is_empty());
+}
+
+#[test]
+fn keep_plain_resolves_only_existing_plain_keys_in_the_same_set() {
+    let (dir, mut s) = fixture();
+    let original = "line 1\r\nline 2";
     s.edit(
         "".into(),
-        Some(set("url", &[("API_URL", "https://example.test:8443")])),
+        Some(set(
+            "env",
+            &[("DB_PASSWORD", original), ("OTHER", "before")],
+        )),
     )
     .unwrap();
+    s.edit("".into(), Some(secret_set("vault", ""))).unwrap();
+    s.secret("vault", "API_TOKEN", secrets::Operation::Add)
+        .unwrap();
+    assert!(s.plain_value("vault", "API_TOKEN").is_err());
+    assert!(s.plain_value("dev", "DB_PASSWORD").is_err());
+
+    let draft = |id: &str, key: &str| -> Set {
+        serde_json::from_value(serde_json::json!({"id":id,"name":"renamed","kind":"environment",
+          "variables":[{"source":"keepPlain","key":key},{"source":"plain","key":"OTHER","value":""}]
+        })).unwrap()
+    };
+    for (id, key) in [
+        ("env", "A"),
+        ("env", "UNKNOWN"),
+        ("env", "OTHER"),
+        ("vault", "API_TOKEN"),
+    ] {
+        assert!(s.edit(id.into(), Some(draft(id, key))).is_err());
+    }
+    assert!(s
+        .edit("".into(), Some(draft("new", "DB_PASSWORD")))
+        .is_err());
+    assert!(Config::parse(r#"{"version":1,"sets":[{"id":"bad","name":"bad","kind":"environment","variables":[{"source":"keepPlain","key":"A"}]}]}"#).is_err());
+    s.edit("env".into(), Some(draft("env", "DB_PASSWORD")))
+        .unwrap();
+    let config = fs::read_to_string(dir.path().join("config.json")).unwrap();
+    assert!(!config.contains("keepPlain"));
+    drop(s);
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    assert_eq!(s.plain_value("env", "DB_PASSWORD").unwrap(), original);
+    assert_eq!(s.plain_value("env", "OTHER").unwrap(), "");
+    s.switch("env", true).unwrap();
+    let mut renamed = draft("env", "DB_PASSWORD");
+    renamed.name = "active".into();
+    s.edit("env".into(), Some(renamed)).unwrap();
+    s.switch("env", false).unwrap();
     assert!(s.env.values.borrow().is_empty());
+    fs::write(dir.path().join("config.json"), "{}").unwrap();
+    assert!(s.plain_value("env", "DB_PASSWORD").is_err());
+}
+
+#[test]
+fn plain_values_do_not_leak_into_errors_or_overwrite_existing_values() {
+    let (_dir, mut s) = fixture();
+    let fake = "Bearer simulated-only-42";
+    s.edit("".into(), Some(set("new", &[("DB_PASSWORD", fake)])))
+        .unwrap();
+    s.env.write("DB_PASSWORD", Some("original")).unwrap();
+    let error = s.switch("new", true).unwrap_err();
+    assert!(!error.contains(fake) && !error.contains("original"));
+    assert_eq!(
+        s.env.read("DB_PASSWORD").unwrap().as_deref(),
+        Some("original")
+    );
+    s.env.write("DB_PASSWORD", None).unwrap();
+    s.env.fail = Some("DB_PASSWORD".into());
+    assert!(!s.switch("new", true).unwrap_err().contains(fake));
+    assert!(!serde_json::to_string(&s.rows().unwrap())
+        .unwrap()
+        .contains(fake));
+    assert!(!s.has_records());
 }
 
 #[test]
@@ -707,4 +953,271 @@ fn modified_recovery_is_preserved_and_missing_config_not_recreated() {
     fs::remove_file(&config).unwrap();
     assert!(Session::open(dir.path().into(), Fake::default()).is_err());
     assert!(!config.exists());
+}
+
+#[test]
+fn pending_vip_without_config_is_visible_and_never_authorizes_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("vip-192.0.2.12.pending");
+    let alias = dir.path().join("mock-vip-192.0.2.12");
+    fs::write(&marker, "").unwrap();
+    fs::write(&alias, "present").unwrap();
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    assert!(!dir.path().join("config.json").exists());
+    for state in ["present", "unknown"] {
+        fs::write(&alias, state).unwrap();
+        let v = serde_json::to_value(s.snapshot(dir.path()).unwrap()).unwrap();
+        assert!(v["proxyError"].as_str().unwrap().contains("192.0.2.12"));
+        assert!(s.disable_all().unwrap_err().contains("VIP"));
+        assert!(marker.exists());
+        assert_eq!(fs::read_to_string(&alias).unwrap(), state);
+    }
+    fs::remove_file(alias).unwrap();
+    s.disable_all().unwrap();
+    assert!(!marker.exists());
+}
+
+#[test]
+fn journal_drift_is_visible_until_the_original_returns() {
+    let (dir, mut s) = fixture();
+    s.switch("dev", true).unwrap();
+    let path = dir.path().join("recovery.json");
+    let saved = fs::read(&path).unwrap();
+    for drift in [Some("{}"), None, Some("invalid")] {
+        if let Some(data) = drift {
+            fs::write(&path, data).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        let row = &s.rows().unwrap()[0];
+        assert_eq!(row["attention"], true);
+        assert!(row["message"].as_str().unwrap().contains("복원 기록"));
+        assert!(s.switch("dev", false).is_err());
+        assert!(s.disable_all().is_err());
+        assert_eq!(s.env.read("A").unwrap().as_deref(), Some("dev"));
+        assert_eq!(fs::read_to_string(&path).ok().as_deref(), drift);
+        fs::write(&path, &saved).unwrap();
+        assert_eq!(s.rows().unwrap()[0]["attention"], false);
+    }
+    s.disable_all().unwrap();
+    fs::write(&path, &saved).unwrap();
+    assert!(s.disable_all().is_err());
+    assert!(s.edit("dev".into(), None).is_err());
+}
+
+#[test]
+fn legacy_plain_values_stay_out_of_snapshots_and_can_be_restored() {
+    let (dir, s) = fixture();
+    let env = s.env.clone();
+    let fake = "Bearer simulated-only-42";
+    let mut config = s.config.clone();
+    config
+        .sets
+        .push(set("old", &[("HEADER", fake), ("REGION", "local")]));
+    config.store(&dir.path().join("config.json")).unwrap();
+    drop(s);
+    let mut s = Session::open(dir.path().into(), env.clone()).unwrap();
+    let snapshot = serde_json::to_string(&s.snapshot(dir.path()).unwrap()).unwrap();
+    assert!(!snapshot.contains(fake));
+    let rows = s.rows().unwrap();
+    let vars = &rows[1]["data"]["variables"];
+    assert!(vars[0].get("value").is_none());
+    assert_eq!(vars[0]["redacted"], true);
+    assert_eq!(s.plain_value("old", "HEADER").unwrap(), fake);
+    assert!(vars[1].get("value").is_none());
+    assert_eq!(rows[1]["attention"], false);
+    s.edit("dev".into(), Some(set("dev", &[("NORMAL", "other")])))
+        .unwrap();
+    assert!(fs::read_to_string(dir.path().join("config.json"))
+        .unwrap()
+        .contains(fake));
+    for (key, value) in [("HEADER", fake), ("REGION", "local")] {
+        env.write(key, Some(value)).unwrap();
+        s.journal.entry("old".into()).or_default().insert(
+            key.into(),
+            Record {
+                session: "0".into(),
+                empty: false,
+                confirmed: true,
+                written: value.into(),
+            },
+        );
+    }
+    s.persist().unwrap();
+    drop(s);
+    let mut s = Session::open(dir.path().into(), env).unwrap();
+    assert!(!serde_json::to_string(&s.snapshot(dir.path()).unwrap())
+        .unwrap()
+        .contains(fake));
+    s.disable_all().unwrap();
+    assert!(s.env.values.borrow().is_empty());
+    s.edit("old".into(), Some(set("old", &[("REGION", "local")])))
+        .unwrap();
+    s.switch("old", true).unwrap();
+}
+
+#[test]
+fn legacy_fixture_keeps_storage_shape_without_trusting_demo_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.json");
+    let raw = include_str!("../../tests/fixture-v1.json");
+    let config = Config::parse(raw).unwrap();
+    assert_eq!(
+        serde_json::to_value(&config).unwrap(),
+        serde_json::from_str::<serde_json::Value>(raw).unwrap()
+    );
+    config.store(&file).unwrap();
+    assert!(Session::open(dir.path().into(), Fake::default()).is_err());
+    fs::write(&file, raw.replace("demo-secret-01", "unregistered")).unwrap();
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    assert_eq!(s.rows().unwrap().len(), 4);
+    assert!(!serde_json::to_string(&s.rows().unwrap())
+        .unwrap()
+        .contains("secretRef"));
+    assert!(s.switch("env-secret-example", true).is_err());
+    let mut qa = s.find("hosts-qa").unwrap().clone();
+    qa.data = Data::Hosts {
+        content: "# header\r\n::1\ta.test AUTH.DevSwitch.test. # alias".into(),
+    };
+    s.edit(qa.id.clone(), Some(qa)).unwrap();
+    s.switch("hosts-local", true).unwrap();
+    assert!(s
+        .switch("hosts-qa", true)
+        .unwrap_err()
+        .contains("auth.devswitch.test"));
+    let key = "DEVSWITCH_DEMO_MODE";
+    s.env.write(key, Some("outside")).unwrap();
+    assert!(s.switch("env-dev", true).is_err());
+    assert_eq!(s.env.read(key).unwrap().as_deref(), Some("outside"));
+    s.env.write(key, Some("")).unwrap();
+    s.switch("env-dev", true).unwrap();
+    s.switch("env-dev", true).unwrap();
+    let env = s.env.clone();
+    drop(s);
+    let mut s = Session::open(dir.path().into(), env).unwrap();
+    let rows = s.rows().unwrap();
+    assert_eq!(rows[0]["enabled"], true);
+    assert_eq!(rows[2]["enabled"], true);
+    s.disable_all().unwrap();
+    assert_eq!(s.env.read(key).unwrap().as_deref(), Some(""));
+    assert_eq!(s.env.read("DEVSWITCH_DEMO_EMPTY").unwrap(), None);
+    assert!(!s.has_records());
+}
+
+#[test]
+fn invalid_config_and_external_save_preserve_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.json");
+    for raw in ["{", r#"{"version":2,"sets":[]}"#] {
+        fs::write(&file, raw).unwrap();
+        assert!(Session::open(dir.path().into(), Fake::default()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), raw);
+    }
+    let empty = r#"{"version":1,"sets":[]}"#;
+    fs::write(&file, empty).unwrap();
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    assert!(s.rows().unwrap().is_empty());
+    s.edit("".into(), Some(set("one", &[("A", "1")]))).unwrap();
+    fs::write(&file, empty).unwrap();
+    assert!(s.edit("one".into(), None).is_err());
+    assert_eq!(fs::read_to_string(file).unwrap(), empty);
+    assert_eq!(s.rows().unwrap().len(), 1);
+}
+
+#[test]
+fn validation_rejects_bad_aliases_duplicate_keys_and_invalid_vips() {
+    let (_dir, mut s) = fixture();
+    for line in [
+        "# BEGIN DEVSWITCH",
+        "127.0.0.1 1.2.3.4",
+        "::1 *.test",
+        "::1 a:80",
+        "::1 https://a",
+        "bad ip",
+        "::1 a A.",
+    ] {
+        let host = Set {
+            id: "local".into(),
+            name: "local".into(),
+            data: Data::Hosts {
+                content: format!("# header\n{line}"),
+            },
+        };
+        assert!(s.edit("".into(), Some(host)).unwrap_err().contains("2행"));
+    }
+    for (key, value) in [
+        ("1bad", ""),
+        ("bad-key", ""),
+        ("A", "\0"),
+        ("B", "duplicate"),
+    ] {
+        assert!(s
+            .edit("".into(), Some(set("qa", &[("B", "ok"), (key, value)])))
+            .is_err());
+    }
+    for (vip, port) in [
+        ("224.0.0.1", 1234),
+        ("0.0.0.0", 1234),
+        ("bad vip", 1234),
+        ("192.0.2.2", 0),
+        ("::ffff:192.0.2.1", 1234),
+    ] {
+        let rule = Set {
+            id: "proxy".into(),
+            name: "proxy".into(),
+            data: Data::Proxy {
+                all_programs: true,
+                program: String::new(),
+                vip: vip.into(),
+                port,
+                target: "192.0.2.1:1234".parse().unwrap(),
+            },
+        };
+        assert!(s.edit("".into(), Some(rule)).is_err());
+    }
+    assert_eq!(s.rows().unwrap().len(), 1);
+}
+
+#[test]
+fn proxy_chain_is_rejected_in_both_orders_and_non_ipv4_stays_inactive() {
+    let (dir, mut s) = fixture();
+    let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let second = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let one = first.local_addr().unwrap().port();
+    let two = second.local_addr().unwrap().port();
+    for (id, vip, port, target) in [
+        ("first", "192.0.2.1", one, "[::ffff:192.0.2.2]:1300"),
+        ("second", "192.0.2.2", two, "127.0.0.1:1301"),
+        ("domain", "db.example.test", one, "127.0.0.1:1301"),
+        ("mapped", "::ffff:192.0.2.3", two, "127.0.0.1:1301"),
+    ] {
+        s.edit(
+            "".into(),
+            Some(Set {
+                id: id.into(),
+                name: id.into(),
+                data: Data::Proxy {
+                    program: String::new(),
+                    all_programs: true,
+                    vip: vip.into(),
+                    port,
+                    target: target.parse().unwrap(),
+                },
+            }),
+        )
+        .unwrap();
+    }
+    drop(s);
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    for id in ["domain", "mapped"] {
+        assert!(s.switch(id, true).unwrap_err().contains("저장 전용"));
+        assert!(!s.has_records());
+    }
+    drop((first, second));
+    for (on, blocked) in [("first", "second"), ("second", "first")] {
+        s.switch(on, true).unwrap();
+        assert!(s.switch(blocked, true).unwrap_err().contains("연쇄"));
+        s.switch(on, false).unwrap();
+        assert!(!s.has_records());
+    }
 }

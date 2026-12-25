@@ -2,11 +2,12 @@
 #[cfg(all(debug_assertions, not(any(test, feature = "smoke"))))]
 pub mod verify;
 use crate::{
-    config::{Data, Result, Set},
+    config::{Result, Set, Vip},
     hosts::writer::Helper,
 };
 use std::{
-    collections::BTreeMap,
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     os::fd::AsRawFd,
@@ -23,39 +24,35 @@ const UNKNOWN: &str = "VIP 소유 상태 확인 필요 · 다른 설정은 삭�
 
 #[derive(Clone, Copy)]
 pub struct Plan {
-    ip: Ipv4Addr,
+    pub ip: Ipv4Addr,
     port: u16,
     target: SocketAddr,
 }
 impl Plan {
     pub fn new(set: &Set) -> Result<Self> {
-        set.entries()?;
-        let Data::Proxy {
-            all_programs: true,
-            vip,
-            port,
-            target,
-            ..
-        } = &set.data
-        else {
+        let rule = set.proxy_rule()?;
+        if rule.program.is_some() {
             return Err("이전 프로그램 한정 규칙은 저장만 가능합니다.".into());
+        }
+        let Vip::Ip(IpAddr::V4(ip)) = rule.vip else {
+            return Err(
+                "원본은 숫자 IPv4 VIP만 전환할 수 있습니다. 도메인과 IPv6 원본은 저장 전용입니다."
+                    .into(),
+            );
         };
-        let ip = vip.parse::<Ipv4Addr>().map_err(|_| {
-            "원본은 숫자 IPv4 VIP만 전환할 수 있습니다. 도메인과 IPv6 원본은 저장 전용입니다."
-        })?;
         if matches!(ip.octets()[0], 0 | 127 | 224..=255)
             || ip.is_link_local()
-            || target.ip().to_canonical() == IpAddr::V4(ip)
+            || rule.target.ip() == IpAddr::V4(ip)
         {
             return Err("루프백·예약 주소 또는 대상과 같은 VIP는 사용할 수 없습니다.".into());
         }
-        if *port < 1024 {
+        if rule.port < 1024 {
             return Err("일반 권한으로 수신할 원본 포트는 1024 이상이어야 합니다.".into());
         }
         Ok(Self {
             ip,
-            port: *port,
-            target: SocketAddr::new(target.ip().to_canonical(), target.port()),
+            port: rule.port,
+            target: rule.target,
         })
     }
 }
@@ -75,7 +72,9 @@ impl Drop for Active {
 #[derive(Default)]
 pub struct Manager {
     active: BTreeMap<String, Active>,
-    helper: Option<Helper>,
+    helper: RefCell<Option<Helper>>,
+    // 타임아웃 직후에는 아직 add가 실행 전일 수 있다. Helper 종료 뒤에만 부재를 확정한다.
+    retiring: RefCell<Option<Helper>>,
 }
 impl Manager {
     pub fn contains(&self, id: &str) -> bool {
@@ -86,16 +85,64 @@ impl Manager {
     }
 
     fn request(&self, op: &str, ip: Ipv4Addr) -> Result<u8> {
-        let helper = self.helper.as_ref().ok_or(UNKNOWN)?;
-        helper
-            .request(&format!("{op} {ip}\n"))
-            .map_err(|_| UNKNOWN.into())
+        let mut slot = self.helper.borrow_mut();
+        let helper = slot.as_ref().ok_or(UNKNOWN)?;
+        match helper.request(&format!("{op} {ip}\n")) {
+            Ok(reply @ (b'Y' | b'N' | b'U')) => Ok(reply),
+            _ => {
+                // 한 바이트 응답에는 요청 ID가 없다. 연결을 잃으면 이 Helper의 모든 소유권이 불확실하다.
+                helper.finish_requests();
+                *self.retiring.borrow_mut() = slot.take();
+                for active in self.active.values() {
+                    if let Some(task) = &active.task {
+                        task.abort();
+                    }
+                }
+                Err(UNKNOWN.into())
+            }
+        }
+    }
+
+    fn settling(&self) -> bool {
+        let mut retired = self.retiring.borrow_mut();
+        if retired.as_mut().is_some_and(Helper::exited) {
+            *retired = None;
+        }
+        retired.is_some()
+    }
+
+    pub fn pending(&self, dir: &Path) -> Result<BTreeSet<Ipv4Addr>> {
+        let mut pending = BTreeSet::new();
+        for entry in fs::read_dir(dir).map_err(|_| UNKNOWN)? {
+            let name = entry.map_err(|_| UNKNOWN)?.file_name();
+            let Some(ip) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("vip-"))
+                .and_then(|n| n.strip_suffix(".pending"))
+                .and_then(|n| n.parse::<Ipv4Addr>().ok())
+            else {
+                continue;
+            };
+            if !self.active.values().any(|a| a.plan.ip == ip)
+                && (self.settling() || recover(dir, ip).is_err())
+            {
+                pending.insert(ip);
+            }
+        }
+        Ok(pending)
+    }
+
+    pub fn connected(&self) -> bool {
+        self.helper.borrow().is_some()
     }
 
     pub fn recovered(&self, dir: &Path, set: &Set) -> Result<()> {
         if let Ok(plan) = Plan::new(set) {
             if !self.active.values().any(|a| a.plan.ip == plan.ip) {
-                plan.recover(dir)?;
+                if self.settling() {
+                    return Err(UNKNOWN.into());
+                }
+                recover(dir, plan.ip)?;
             }
         }
         Ok(())
@@ -103,6 +150,9 @@ impl Manager {
 
     pub fn start(&mut self, dir: &Path, set: &Set) -> Result<()> {
         let plan = Plan::new(set)?;
+        if self.settling() {
+            return Err(UNKNOWN.into());
+        }
         if self.contains(&set.id) {
             return Err("이미 사용 중입니다.".into());
         }
@@ -114,30 +164,35 @@ impl Manager {
                 return Err("같은 VIP 또는 연쇄 전환입니다. 기존 세트를 먼저 끄세요.".into());
             }
         }
-        plan.recover(dir)?;
-        if present(plan.ip)? {
+        recover(dir, plan.ip)?;
+        if present(dir, plan.ip)? {
             return Err("이미 Mac에 할당된 VIP는 사용할 수 없습니다.".into());
         }
         if self.active.is_empty()
             && self
                 .helper
+                .get_mut()
                 .as_mut()
                 .is_none_or(|h| h.request("ping\n").ok() != Some(b'R'))
         {
-            self.helper = Some(Helper::alias_helper()?);
+            *self.helper.get_mut() = None;
+            *self.helper.get_mut() = Some(Helper::alias_helper()?);
+        }
+        if !self.connected() {
+            return Err(UNKNOWN.into());
         }
         let path = marker(dir, plan.ip);
         let file = fs::File::create_new(&path).map_err(|_| UNKNOWN)?;
         file.sync_all().map_err(|_| UNKNOWN)?;
-        let response = self.request("add", plan.ip);
-        if matches!(response, Ok(b'N')) {
-            clear(&path)?;
+        let response = self.request("add", plan.ip)?;
+        if response == b'N' {
+            recover(dir, plan.ip)?;
             return Err("이미 Mac에 할당된 IP이거나 VIP를 추가할 수 없습니다.".into());
         }
         self.active
             .insert(set.id.clone(), Active { plan, task: None });
         let task = match response {
-            Ok(b'Y') => listen(plan)
+            b'Y' => listen(plan)
                 .map_err(|_| "VIP 포트를 열 수 없습니다. 기존 리스너와 포트 충돌을 확인하세요."),
             _ => Err(UNKNOWN),
         };
@@ -154,11 +209,17 @@ impl Manager {
     }
 
     pub fn stop(&mut self, dir: &Path, id: &str) -> Result<()> {
-        let Some(active) = self.active.get(id) else {
+        let Some(active) = self.active.get_mut(id) else {
             return Ok(());
         };
         let ip = active.plan.ip;
-        if !matches!(self.request("del", ip), Ok(b'Y')) && present(ip)? {
+        if let Some(task) = active.task.take() {
+            task.abort();
+        }
+        if self.connected() {
+            self.request("del", ip)?;
+        }
+        if self.settling() || present(dir, ip)? {
             return Err(UNKNOWN.into());
         }
         self.active.remove(id);
@@ -184,27 +245,40 @@ impl Manager {
 fn marker(dir: &Path, ip: Ipv4Addr) -> PathBuf {
     dir.join(format!("vip-{ip}.pending"))
 }
-fn clear(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+fn valid_marker(path: &Path) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    match fs::symlink_metadata(path) {
+        Ok(m)
+            if m.is_file()
+                && m.len() == 0
+                && m.nlink() == 1
+                && m.uid() == unsafe { libc::geteuid() }
+                && m.mode() & 0o022 == 0 =>
+        {
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         _ => Err(UNKNOWN.into()),
     }
 }
-impl Plan {
-    pub fn recover(self, dir: &Path) -> Result<()> {
-        let path = marker(dir, self.ip);
-        if path.try_exists().map_err(|_| UNKNOWN)? {
-            if present(self.ip)? {
-                return Err(UNKNOWN.into());
-            }
-            clear(&path)?;
-        }
-        Ok(())
+fn clear(path: &Path) -> Result<()> {
+    if valid_marker(path)? {
+        fs::remove_file(path).map_err(|_| UNKNOWN)?;
     }
+    Ok(())
+}
+fn recover(dir: &Path, ip: Ipv4Addr) -> Result<()> {
+    let path = marker(dir, ip);
+    if valid_marker(&path)? {
+        if present(dir, ip)? {
+            return Err(UNKNOWN.into());
+        }
+        clear(&path)?;
+    }
+    Ok(())
 }
 #[cfg(not(any(test, feature = "smoke")))]
-fn present(ip: Ipv4Addr) -> Result<bool> {
+fn present(_dir: &Path, ip: Ipv4Addr) -> Result<bool> {
     let output = std::process::Command::new("/sbin/ifconfig")
         .args(["-a", "inet"])
         .output()
@@ -212,14 +286,22 @@ fn present(ip: Ipv4Addr) -> Result<bool> {
     if !output.status.success() {
         return Err(UNKNOWN.into());
     }
-    Ok(String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+    let text = std::str::from_utf8(&output.stdout).map_err(|_| UNKNOWN)?;
+    if !text.lines().any(|l| l.starts_with("lo0: flags=")) {
+        return Err(UNKNOWN.into());
+    }
+    Ok(text.lines().any(|line| {
         let mut fields = line.split_whitespace();
         fields.next() == Some("inet") && fields.next().and_then(|s| s.parse().ok()) == Some(ip)
     }))
 }
 #[cfg(any(test, feature = "smoke"))]
-fn present(_: Ipv4Addr) -> Result<bool> {
-    Ok(false)
+fn present(dir: &Path, ip: Ipv4Addr) -> Result<bool> {
+    match fs::read_to_string(dir.join(format!("mock-vip-{ip}"))) {
+        Ok(s) if s == "present" => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        _ => Err(UNKNOWN.into()),
+    }
 }
 
 fn listen(plan: Plan) -> io::Result<tauri::async_runtime::JoinHandle<()>> {
@@ -278,6 +360,96 @@ fn listen(plan: Plan) -> io::Result<tauri::async_runtime::JoinHandle<()>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Data;
+
+    #[test]
+    fn timeout_invalidates_connection_before_late_reply() {
+        let mut m = Manager::default();
+        let ip = Ipv4Addr::new(192, 0, 2, 1);
+        *m.helper.get_mut() = Some(Helper::delayed_alias("my %v; sub present { $v{$_[0]} // 0 } sub change { select undef,undef,undef,0.3 if $_[1]; $v{$_[0]}=$_[1] }").unwrap());
+        assert!(m.request("add", ip).is_err());
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(
+            m.request("del", ip).is_err(),
+            "received stale add acknowledgement"
+        );
+    }
+
+    #[test]
+    fn failed_delete_keeps_marker_until_address_is_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = Manager::default();
+        let ip = Ipv4Addr::new(192, 0, 2, 20);
+        *m.helper.get_mut()=Some(Helper::delayed_alias("my %v; sub present { $v{$_[0]} // 0 } sub change { die unless $_[1]; $v{$_[0]}=$_[1] }").unwrap());
+        m.request("add", ip).unwrap();
+        m.active.insert(
+            "test".into(),
+            Active {
+                plan: Plan {
+                    ip,
+                    port: 3000,
+                    target: "127.0.0.1:12345".parse().unwrap(),
+                },
+                task: None,
+            },
+        );
+        let record = marker(dir.path(), ip);
+        fs::write(&record, "").unwrap();
+        let alias = dir.path().join(format!("mock-vip-{ip}"));
+        fs::write(&alias, "present").unwrap();
+        assert!(m.stop(dir.path(), "test").is_err());
+        assert!(m.contains("test") && record.exists());
+        fs::remove_file(alias).unwrap();
+        m.stop(dir.path(), "test").unwrap();
+        assert!(!record.exists());
+    }
+
+    #[test]
+    fn disconnected_helper_stops_other_listeners_and_checks_each_vip() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut m = Manager::default();
+        let rule = |id: &str, ip: &str| Set {
+            id: id.into(),
+            name: id.into(),
+            data: Data::Proxy {
+                all_programs: true,
+                program: String::new(),
+                vip: ip.into(),
+                port: std::net::TcpListener::bind("127.0.0.1:0")
+                    .unwrap()
+                    .local_addr()
+                    .unwrap()
+                    .port(),
+                target: "127.0.0.1:12345".parse().unwrap(),
+            },
+        };
+        m.start(d, &rule("a", "192.0.2.1")).unwrap();
+        m.start(d, &rule("b", "192.0.2.2")).unwrap();
+        let marker_a = d.join("vip-192.0.2.1.pending");
+        let marker_b = d.join("vip-192.0.2.2.pending");
+        fs::write(d.join("mock-vip-192.0.2.1"), "present").unwrap();
+        // Helper 성공 응답만으로는 외부에서 다시 할당한 주소의 기록을 지우지 않는다.
+        assert!(m.stop(d, "a").is_err());
+        assert!(marker_a.exists());
+        m.helper.borrow().as_ref().unwrap().finish_requests();
+        assert!(!m.healthy("b"));
+        assert!(!m.connected());
+        assert!(!m.healthy("a"));
+        for _ in 0..100 {
+            if !m.settling() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        m.stop(d, "b").unwrap();
+        assert!(!marker_b.exists());
+        assert!(m.stop(d, "a").is_err());
+        assert!(marker_a.exists());
+        fs::remove_file(d.join("mock-vip-192.0.2.1")).unwrap();
+        m.stop(d, "a").unwrap();
+        assert!(!marker_a.exists());
+    }
 
     #[test]
     fn helper_rejects_invalid_or_repeated_requests() {

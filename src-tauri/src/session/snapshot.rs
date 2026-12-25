@@ -1,0 +1,154 @@
+use super::*;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub(super) rows: Vec<serde_json::Value>,
+    pub(super) journal_error: Option<String>,
+    pub(super) hosts_error: Option<String>,
+    pub(super) proxy_error: Option<String>,
+    zsh: Option<zsh::LinkState>,
+    zsh_error: Option<String>,
+}
+
+impl<E: Environment> Session<E> {
+    pub fn snapshot(&self, home: &std::path::Path) -> Result<Snapshot> {
+        let (zsh, zsh_error) = match zsh::status(&self.path, home) {
+            Ok(state) => (Some(state), None),
+            Err(reason) => (None, Some(reason)),
+        };
+        let journal_error = self.check_journal().err();
+        let session = if self.journal.is_empty() {
+            None
+        } else {
+            self.env.session().ok()
+        };
+        let mut rows = Vec::new();
+        let hosts = self.hosts.status(&self.config);
+        let pending = self.proxies.pending(&self.path);
+        let mut orphan = pending.as_ref().cloned().unwrap_or_default();
+        let unhealthy: HashSet<_> = self
+            .proxies
+            .ids()
+            .into_iter()
+            .filter(|id| !self.proxies.healthy(id))
+            .collect();
+        let recorded = hosts.is_err().then(|| self.hosts.ids().unwrap_or_default());
+        for set in &self.config.sets {
+            if matches!(set.data, Data::Proxy { .. }) {
+                let enabled = self.proxies.contains(&set.id);
+                let plan = crate::proxy::Plan::new(set);
+                let issue = if enabled && (!self.proxies.connected() || unhealthy.contains(&set.id))
+                {
+                    Some("VIP 변경 또는 중계 중단 · 해제를 재시도하세요.".to_owned())
+                } else if let (Ok(plan), Ok(ips)) = (&plan, &pending) {
+                    orphan.remove(&plan.ip);
+                    ips.contains(&plan.ip).then(|| {
+                        format!(
+                            "VIP {} 확인 필요 · 주소 상태를 확인하고 모두 끄기를 재시도하세요.",
+                            plan.ip
+                        )
+                    })
+                } else {
+                    None
+                };
+                let unsupported = plan.err();
+                rows.push(serde_json::json!({
+                    "id":set.id,"name":set.name,"kind":"proxy","data":set.data,
+                    "enabled":enabled,"attention":issue.is_some(),"switchable":unsupported.is_none(),
+                    "message":issue.or(unsupported).or_else(||self.errors.get(&set.id).cloned())
+                }));
+                continue;
+            }
+            if matches!(set.data, Data::RetiredTcp { .. }) {
+                continue;
+            }
+            if matches!(set.data, Data::Hosts { .. }) {
+                let (enabled, edit_locked, issue) = match &hosts {
+                    Ok(status) => (
+                        status.active.contains(&set.id),
+                        status.protected.contains(&set.id),
+                        status.conflicts.get(&set.id),
+                    ),
+                    Err(reason) => (
+                        recorded.as_ref().is_some_and(|ids| ids.contains(&set.id)),
+                        true,
+                        Some(reason),
+                    ),
+                };
+                rows.push(serde_json::json!({
+                    "id":set.id,"name":set.name,"kind":"hosts","data":set.data,
+                    "enabled":enabled,"editLocked":edit_locked,"attention":issue.is_some(),
+                    "message":issue.or(self.errors.get(&set.id))
+                }));
+                continue;
+            }
+            let active = self.journal.get(&set.id);
+            let mut issues = Vec::new();
+            if let Some(reason) = journal_error.as_ref().filter(|_| !set.locked()) {
+                issues.push(format!(
+                    "{reason} · recovery.json 원본과 권한을 확인하세요."
+                ));
+            } else if let Some(records) = active {
+                for (key, r) in records {
+                    let reason = if session.as_ref() != Some(&r.session) {
+                        "세션 불일치"
+                    } else if !r.confirmed {
+                        "쓰기 미확인"
+                    } else {
+                        match self.env.read(key) {
+                            Ok(Some(value)) if value == r.written => continue,
+                            Ok(_) => "외부 변경",
+                            Err(_) => "조회 실패",
+                        }
+                    };
+                    issues.push(format!("{key}: {reason}"));
+                }
+                if records.len() != plain_variables(set)?.len() {
+                    issues.push("일부만 적용됨".into());
+                }
+            }
+            let message = if set.locked() && issues.is_empty() {
+                Some("Keychain 관리 전용입니다. 일반 변수는 별도 세트에서 전환하세요.".into())
+            } else if issues.is_empty() {
+                self.errors.get(&set.id).cloned()
+            } else {
+                Some(format!(
+                    "{} · 설정 관리에서 복원 상태를 확인하세요.",
+                    issues.join(", ")
+                ))
+            };
+            rows.push(serde_json::json!({
+                "id":set.id,"name":set.name,"kind":"environment","data":self.view(set)?,
+                "enabled":active.is_some(),"attention":!issues.is_empty(),"message":message,
+                "editLocked":active.is_some() || (!set.locked() && journal_error.is_some())
+            }));
+        }
+        Ok(Snapshot {
+            rows,
+            // 세트가 없으면 경고를 표시할 행도 없다.
+            journal_error: journal_error.filter(|_| {
+                !self
+                    .config
+                    .sets
+                    .iter()
+                    .any(|s| matches!(s.data, Data::Environment { .. }) && !s.locked())
+            }),
+            hosts_error: hosts.err().filter(|_| !self.has_hosts_sets()),
+            proxy_error: pending.err().or_else(|| {
+                (!orphan.is_empty()).then(|| {
+                    format!(
+                        "미해결 VIP {} · 주소와 원래 설정을 확인한 뒤 모두 끄기를 재시도하세요.",
+                        orphan
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })
+            }),
+            zsh,
+            zsh_error,
+        })
+    }
+}

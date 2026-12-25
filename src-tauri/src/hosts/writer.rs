@@ -125,7 +125,12 @@ impl Hosts {
             (
                 SCRIPT
                     .replace("'/private/etc'", &format!("'{path}'"))
-                    .replace("$dir/hosts", "$dir/mock-hosts"),
+                    .replace("$dir/hosts", "$dir/mock-hosts")
+                    // 임시 파일 교체까지 완료한 뒤 백업 정리 실패를 재현한다.
+                    .replace(
+                        r#"unlink("$vault/previous")"#,
+                        r#"die if -e "$dir/mock-keep-backup"; unlink("$vault/previous")"#,
+                    ),
                 "",
             )
         };
@@ -139,6 +144,27 @@ impl Hosts {
 }
 
 impl Helper {
+    pub(crate) fn finish_requests(&self) {
+        let _ = self.socket.shutdown(std::net::Shutdown::Write);
+    }
+
+    pub(crate) fn exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn delayed_alias(delay: &str) -> Result<Self> {
+        let helper = Self::launch(
+            &include_str!("../proxy/alias.pl").replace("# COMMANDS", delay),
+            "",
+        )?;
+        helper
+            .socket
+            .set_read_timeout(Some(Duration::from_millis(80)))
+            .unwrap();
+        Ok(helper)
+    }
+
     pub(crate) fn alias_helper() -> Result<Self> {
         #[cfg(not(any(test, feature = "smoke")))]
         let (commands, auth) = (include_str!("../proxy/ifconfig.pl"),
@@ -213,7 +239,39 @@ end try"#,
 }
 
 impl Hosts {
-    pub(super) fn write(&self, before: &[u8], range: Range<usize>, block: &str) -> Result<()> {
+    pub(super) fn permissions(&self) -> Result<[u8; 32]> {
+        let mut hash = [0; 32];
+        self.exchange("permissions\n", &mut hash)?;
+        Ok(hash)
+    }
+
+    pub(super) fn verify(&self, before: &[u8], permissions: Option<&[u8; 32]>) -> Result<()> {
+        let expected = permissions.map_or_else(|| "legacy".into(), |hash| hex(hash));
+        self.exchange(&format!("verify {} {expected}\n", digest(before)), &mut [])
+            .map_err(|reason| format!("{reason} · {VERIFY}"))
+    }
+
+    pub(super) fn write(
+        &self,
+        before: &[u8],
+        range: Range<usize>,
+        block: &str,
+        permissions: &[u8; 32],
+    ) -> Result<()> {
+        let request = format!(
+            "{} {} {} {} {}\n",
+            digest(before),
+            hex(permissions),
+            range.start,
+            range.len(),
+            hex(block.as_bytes())
+        );
+        self.exchange(&request, &mut [])
+    }
+
+    fn exchange(&self, request: &str, payload: &mut [u8]) -> Result<()> {
+        #[cfg(feature = "smoke")]
+        crate::smoke::mock_authorization(self.path.parent().unwrap())?;
         let mut slot = self.auth.0.lock().map_err(|_| DISCONNECTED)?;
         // 쓰기 전만 재연결한다. 결과가 불명확한 변경을 자동 재전송하지 않는다.
         if let Some(helper) = slot.as_mut() {
@@ -235,18 +293,11 @@ impl Hosts {
             *slot = Some(self.start_helper()?);
         }
         let socket = &mut slot.as_mut().unwrap().socket;
-        let request = format!(
-            "{} {} {} {}\n",
-            digest(before),
-            range.start,
-            range.len(),
-            hex(block.as_bytes())
-        );
         match socket
             .write_all(request.as_bytes())
             .and_then(|_| reply(socket))
         {
-            Ok(b'Y') => Ok(()),
+            Ok(b'Y') if socket.read_exact(payload).is_ok() => Ok(()),
             Ok(b'N') => Err(FAILED.into()),
             _ => {
                 *slot = None;
@@ -271,7 +322,12 @@ mod tests {
         ] {
             let block = format!("\n{BEGIN}{body}\n{END}");
             assert!(h
-                .write(&original, original.len()..original.len(), &block)
+                .write(
+                    &original,
+                    original.len()..original.len(),
+                    &block,
+                    &h.permissions().unwrap()
+                )
                 .is_err());
             assert_eq!(h.read().unwrap(), original);
             assert!(!dir.path().join(".devswitch-backup").exists());
@@ -312,7 +368,7 @@ mod tests {
         h.cancel = true;
         let original = h.read().unwrap();
         assert!(h
-            .write(&original, original.len()..original.len(), "")
+            .write(&original, original.len()..original.len(), "", &[0; 32])
             .unwrap_err()
             .contains("취소"));
         assert_eq!(h.read().unwrap(), original);
