@@ -1,2 +1,0 @@
-vault-config:
-  token: ${VAULT_ACCESS_TOKEN}

@@ -1,6 +1,8 @@
 # macOS 검증 계획
 
-**P1·P2·P2.1 일부 통과 · P3 임시 파일 통과 · P4 일부 통과 · P5 실제 전환 미확인.** 이 문서는 실제 기기에서 확인할 질문과 판정 기준을 담는다. 문서 리뷰와 첫 데모에서는 시스템 설정을 변경하지 않는다.
+**P1·P2·P2.1 일부 통과 · P3 임시 파일 통과 · P4 일부 통과 · P5 문서용 VIP 전환 확인.** 이 문서는 실제 기기에서 확인할 질문과 판정 기준을 담는다. 문서 리뷰와 첫 데모에서는 시스템 설정을 변경하지 않는다.
+
+Java·Spring 예제 소스는 제거 전 커밋 `fba645e`의 `examples/`에 있다. 아래 실행 기록은 해당 시점 기준이다.
 
 ## 검증 순서
 
@@ -21,6 +23,8 @@
 2. 외부 클릭, Esc, 같은 아이콘 다시 클릭, 관리 창 닫기, 앱 종료를 구분해 확인한다.
 3. 보조 모니터에서 클릭하면 해당 아이콘 근처에 창이 열리는지 확인한다. 전체 화면이나 다른 데스크톱에서 엉뚱한 화면으로 이동하는지도 기록한다.
 4. 모의 적용이 진행되는 동안 창을 숨겼다 다시 연다. 한 번 요청한 변경은 한 번만 처리되어야 한다.
+
+**데모 제거 후 · WebView smoke** — 임시 Mac 세션으로 빈 대시보드 시작, 창 닫기와 Dock 숨김, 메뉴 막대 재열기, 네 종류 편집, 순서 저장과 재시작을 검사한다. 예전 데모 파일은 무시하고 그대로 보존해야 한다. 아래는 M1 당시 기록이다.
 
 **2026-12-20 · P1 일부 통과** — macOS 27.2.1 arm64, Rust 1.100.1, Node 26.5.0, Tauri 2.13.1 디버그. 일반 실행 파일 시작 및 데모 사본 생성을 확인하고 종료했다. 별도 `smoke` 빌드에서 임시 폴더와 실제 WebView 두 개로 초기 숨김, 일반 3개·잠금 1개, 스위치 클릭과 충돌, 설정 창 닫기·재열기, 추가·저장과 양쪽 갱신, 모의 실패·외부 변경, 모두 끄기 실패 표시, 합성 Esc를 확인했다. 같은 임시 사본으로 앱 프로세스를 종료·재실행하여 추가한 세트가 남고 켜짐과 확인 필요가 초기화되는 것도 확인했다. 임시 폴더는 종료 시 제거한다. 일반 데모 사본은 유지하며 시스템 설정 변경은 없다.
 
@@ -53,7 +57,7 @@
 
 - **실제 적용 및 복원:** `cd src-tauri && cargo test --locked mac_session_round_trip -- --ignored`는 무작위 두 키에만 쓰는 별도 실기 검사다. 빈 값·미등록에서 시작해 ON, 저장소 재열기, 모두 끄기, 외부 변경 보존을 확인했다. 테스트가 만든 값만 제거하고 미등록을 재확인했다. 위 전달 실험도 OFF 후 0바이트 확인, 격리된 Gradle 데몬 종료. 기존 Terminal 프로세스에는 종료 전까지 가상 값이 남을 수 있다. 셸 설정과 IDE 설정은 변경하지 않았다.
 - **모의 검사:** 두 번째 키 쓰기 실패, 검증 조회 실패, 중복 요청, 외부 변경, 세션 교체, 미확인 쓰기 기록을 검증했다. 실제 강제 종료·로그아웃·로그인 교체는 미실행이다. UI smoke는 메모리 백엔드로 Mac 세션 전환과 저장·적용·해제를 확인한다.
-- **남은 IntelliJ 검사:** IDEA 2026.2.2 내장 JBR 25.0.4에서 [EnvProbe.java](../examples/EnvProbe.java)의 미등록·일치·빈 값·다른 값 판정은 통과했다. 이는 IDE 실행 검증이 아니다. GUI 자동화 도구 초기화 실패 및 손쉬운 사용 권한 미부여로 직접 Run/Debug와 Gradle 위임은 미실행이다. 임시 프로젝트에서 `DEVSWITCH_P2_JAVA_DEMO` 미등록을 확인하고 일반 값 `devswitch-check`를 적용한다. 실행 설정 재정의 없이 기존 IDE와 완전 재시작 후 각각 실행하고, 재정의·OFF 후에도 비교한다. Spring Boot 직접 실행과 Gradle 위임은 별도로 기록한다. 테스트 후 해당 세트를 끄고 미등록을 확인한다.
+- **남은 IntelliJ 검사:** IDEA 2026.2.2 내장 JBR 25.0.4에서 EnvProbe.java의 미등록·일치·빈 값·다른 값 판정은 통과했다. 이는 IDE 실행 검증이 아니다. GUI 자동화 도구 초기화 실패 및 손쉬운 사용 권한 미부여로 직접 Run/Debug와 Gradle 위임은 미실행이다. 임시 프로젝트에서 `DEVSWITCH_P2_JAVA_DEMO` 미등록을 확인하고 일반 값 `devswitch-check`를 적용한다. 실행 설정 재정의 없이 기존 IDE와 완전 재시작 후 각각 실행하고, 재정의·OFF 후에도 비교한다. Spring Boot 직접 실행과 Gradle 위임은 별도로 기록한다. 테스트 후 해당 세트를 끄고 미등록을 확인한다.
 
 - **추가 검증** 복원 기록 직후·일부 쓰기 직후 강제 종료, 로그인 세션 교체, 미등록·빈 문자열·기존 값, 타 도구 변경, 두 번째 키 쓰기 실패를 재현한다. 셸 통합을 시험한다면 기존 프롬프트에서 바로 실행한 첫 명령과 다음 프롬프트 이후를 나눠 본다.
 - **중단 조건** 미등록과 빈 문자열을 구분할 수 없거나 기존 상태를 보호할 수 없으면 해당 덮어쓰기를 지원하지 않는다. 설정 명령의 성공만으로 앱 전달을 확정하지 않는다.
@@ -110,7 +114,7 @@ target/keychain-queries
 
 ### M4.1 · Spring 참조 검증
 
-[독립 예제](../examples/spring-secrets/README.md)에서 JDK 21, Spring Boot 3.5.9로 Gradle Wrapper의 bootRun과 directRun(JavaExec)을 실행했다. 직접 조회 범위 한정, 별도 처리기 순서, 비로컬 프로필 비활성, 공급 거부·충돌·덮어쓰기 거부와 직접 연동 예외 후 정리를 모의 값으로 확인했다. JAR에는 범용 클래스만 포함된다. 실제 IntelliJ, 사내 처리기 순서, 대상 JVM 인증, Keychain 전달과 Vault 통신은 검증하지 않았다.
+독립 예제에서 JDK 21, Spring Boot 3.5.9로 Gradle Wrapper의 bootRun과 directRun(JavaExec)을 실행했다. 직접 조회 범위 한정, 별도 처리기 순서, 비로컬 프로필 비활성, 공급 거부·충돌·덮어쓰기 거부와 직접 연동 예외 후 정리를 모의 값으로 확인했다. JAR에는 범용 클래스만 포함된다. 실제 IntelliJ, 사내 처리기 순서, 대상 JVM 인증, Keychain 전달과 Vault 통신은 검증하지 않았다.
 
 **호환성 추가 검증:** Java 8 바이트코드(major 52)로 만든 같은 JAR을 Java 8/Boot 2.0.9.RELEASE·2.7.18, 17/3.0.13, 21/3.5.9, 25/4.0.11에서 실행했다. 각 Boot 기동 처리기로 기존 YAML 조회, 모의 공급자 단독, 기존 값과 공급자가 함께 있는 경우를 검증했다. 잘못된 모드·접근 거부·빈 값·비로컬 프로필에서의 차단도 확인했다. Boot 4의 처리기 등록은 별도 패키지를 사용한다. 실제 Keychain 전달 검증은 아니다.
 
@@ -120,10 +124,10 @@ target/keychain-queries
 
 기존 소켓 전달 실험은 채택하지 않았다. DevSwitch의 네이티브 모의 검사는 값 조회 요청 자체를 금지한다. WebView에서 등록·조회 주소 표시·교체·스위치 부재·등록 해제를 메모리로 확인했다.
 
-[Spring 예제](../examples/spring-secrets/README.md)에서 `./gradlew macKeychain verifyMacReader verifyKeychainIdentity` 실행:
+Spring 예제에서 `./gradlew macKeychain verifyMacReader verifyKeychainIdentity` 실행:
 
 - JNI 빌드 및 모의 보안 API로 UTF-8 조회·중복·누락·계정 불일치·거부 검사 통과. 실제 키체인 항목을 읽거나 변경하지 않았다.
-- 같은 JDK 21, 다른 메인 클래스·작업 폴더의 별도 프로세스에서 A의 서명 요구사항을 B가 충족했다. [검사 코드](../examples/spring-secrets/src/identity/identity.m)는 SecCodeCopyDesignatedRequirement와 SecCodeCheckValidity를 사용한다. [Apple TN2206](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)의 Keychain 접근 제어 설명에 비춰 프로젝트별 격리를 기대하면 안 된다. 다른 JDK가 항상 별도 신원이라는 뜻도 아니다.
+- 같은 JDK 21, 다른 메인 클래스·작업 폴더의 별도 프로세스에서 A의 서명 요구사항을 B가 충족했다. 검사 코드는 SecCodeCopyDesignatedRequirement와 SecCodeCheckValidity를 사용한다. [Apple TN2206](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)의 Keychain 접근 제어 설명에 비춰 프로젝트별 격리를 기대하면 안 된다. 다른 JDK가 항상 별도 신원이라는 뜻도 아니다.
 - **실기 미확인:** 프로젝트 간 허용 범위, 거부·재인증·권한 철회, IntelliJ 및 Vault. 폐기 가능한 신규 가짜 항목에만 한정해 DevSwitch 종료 후 같은 JDK의 프로젝트 A와 B에서 같은 주소를 읽는다. 최초 거부 시 실패 확인 → A에서 한 번 허용 후 B에서 재질문 확인 → A에서 항상 허용 후 새 B에서 질문 생략 여부 기록 → [해제 절차](../README.md#spring에서-직접-읽기) 후 새 B에서 재질문 확인 → DevSwitch에서 테스트 항목 등록 해제. 기존 계정의 접근 목록은 변경하지 않는다.
 
 ## P5 · Transparent Proxy

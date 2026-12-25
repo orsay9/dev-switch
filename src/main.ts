@@ -28,12 +28,12 @@ const manager = getCurrentWindow().label === "manager";
 const root = document.querySelector("main")!;
 root.className = manager ? "manager" : "panel";
 const heading =
-  '<header><i class="brand"></i><b>DevSwitch</b><span class="demo"></span></header>';
+  '<header><i class="brand"></i><b>DevSwitch</b></header>';
 const meta = '<div class="nav-meta"><span>세트</span><span id="count"></span></div>';
 root.innerHTML = manager
   ? "<aside>" +
     heading +
-    '<button id="home">대시보드</button>' + meta + '<nav></nav><button id="add">＋ 새 세트</button><button id="zsh" hidden></button><p id="zsh-error" class="warning" hidden></p><button id="mode" disabled></button></aside><section><article></article><output></output></section>'
+    '<button id="home">대시보드</button>' + meta + '<nav></nav><button id="add">＋ 새 세트</button><button id="zsh" hidden></button><p id="zsh-error" class="warning" hidden></p></aside><section><article></article><output></output></section>'
   : heading + meta +
     '<nav></nav><output></output><footer><button id="manage">설정 관리</button><button id="off">모두 끄기</button><button id="quit">종료</button></footer>';
 
@@ -47,7 +47,6 @@ let busy = false;
 let generation = 0;
 let editorKey = "";
 let dirty = false;
-let live = false;
 let linked = false;
 let linkError = "";
 let ordering = false;
@@ -70,7 +69,7 @@ function button(text: string, click: () => void, className = "") {
   return el;
 }
 function status(row: Row) {
-  if (live && row.kind === "proxy" && !row.switchable)
+  if (row.kind === "proxy" && !row.switchable)
     return { label: manager ? "저장 전용" : "저장됨 · 미적용" };
   if (row.data?.kind === "environment") {
     const keys = row.data.variables.filter(v => v.source === "keychain");
@@ -88,7 +87,7 @@ function status(row: Row) {
   return row.enabled ? { label: "켜짐", tone: "on" } : { label: "꺼짐" };
 }
 function readOnly(row: Row) {
-  return locked(row) || (live && row.kind === "proxy" && !row.switchable);
+  return locked(row) || (row.kind === "proxy" && !row.switchable);
 }
 function toggleFor(row: Row) {
   const toggle = button("", () => switchSet(row), "toggle");
@@ -99,20 +98,14 @@ function toggleFor(row: Row) {
   return toggle;
 }
 function render() {
-  const banner = document.querySelector(".demo")!;
-  banner.classList.toggle("live", live);
-  banner.textContent = live ? "Mac" : "데모";
   if (manager) {
     document.querySelector("#home")!.setAttribute("aria-current", selected === undefined ? "page" : "false");
-    const mode = document.querySelector<HTMLButtonElement>("#mode")!;
-    mode.disabled = false;
-    mode.textContent = live ? "데모로 돌아가기" : "Mac 세션 사용…";
     const link = document.querySelector<HTMLButtonElement>("#zsh")!;
-    link.hidden = !live;
+    link.hidden = false;
     link.disabled = !!linkError;
     link.textContent = linked ? "새 zsh 탭 연동 해제…" : "새 zsh 탭 연동…";
     const issue = document.querySelector<HTMLElement>("#zsh-error")!;
-    issue.hidden = !live || !linkError;
+    issue.hidden = !linkError;
     issue.textContent = linkError;
   }
   document.querySelector("#count")!.textContent =
@@ -154,21 +147,11 @@ async function refresh() {
   const seq = ++generation;
   try {
     const fresh = await invoke<{
-      live: boolean;
       rows: Row[];
       zsh?: boolean;
       zshError?: string;
     }>("snapshot");
     if (seq !== generation) return;
-    if (live !== fresh.live) {
-      selected = undefined;
-      editorKey = "";
-      dirty = false;
-      ordering = false;
-      filter = "all";
-      live = fresh.live;
-      output.textContent = "";
-    }
     rows = fresh.rows;
     linked = !!fresh.zsh;
     linkError = fresh.zshError ?? "";
@@ -176,14 +159,13 @@ async function refresh() {
     render();
   } catch (e) {
     if (article && !article.children.length) {
-      document.querySelector(".demo")!.textContent = "상태 조회 실패";
       article.append(element("h2", "설정을 불러오지 못했습니다"), button("다시 시도", refresh));
     }
     output.textContent = String(e);
   }
 }
 function change(request: object, success = "", after?: () => void) {
-  return perform(() => invoke("change", { request, live }), success, after);
+  return perform(() => invoke("change", { request }), success, after);
 }
 async function perform(run: () => Promise<void>, success: string, after?: () => void) {
   if (busy) return;
@@ -202,12 +184,12 @@ async function perform(run: () => Promise<void>, success: string, after?: () => 
     root.inert = false;
   }
 }
-function switchSet(row: Row, trial = "normal") {
+function switchSet(row: Row) {
   if (manager && dirty && !row.enabled) {
     output.textContent = "변경 내용을 먼저 저장하세요.";
     return;
   }
-  return change({ action: "switch", id: row.id, target: !row.enabled, trial });
+  return change({ action: "switch", id: row.id, target: !row.enabled });
 }
 function confirmAction(message: string, accept: string, run: () => void) {
   const dialog = element("dialog");
@@ -401,8 +383,8 @@ function renderEditor() {
     kind.setAttribute("aria-label", "세트 종류");
     for (const [value, label] of Object.entries(kinds))
       kind.add(new Option(label, value));
-    if (live) kind.add(new Option("Keychain", "keychain"));
-    kind.value = row && locked(row) ? "keychain" : row?.kind ?? (live ? "environment" : "hosts");
+    kind.add(new Option("Keychain", "keychain"));
+    kind.value = row && locked(row) ? "keychain" : row?.kind ?? "environment";
     kind.disabled = !!row;
     const title = element("div", "", "title");
     title.append(name, kind);
@@ -508,8 +490,7 @@ function renderEditor() {
       if (kind.value === "proxy") {
         help.textContent = proxy && !proxy.allPrograms
           ? "이전 프로그램 전용 규칙입니다. 저장만 가능합니다."
-          : live ? "모든 앱에 적용 · IPv4 원본 포트 1024 이상. 같은 VIP의 다른 포트도 영향을 받으며 종료 시 해제됩니다."
-            : "데모에서는 네트워크를 변경하지 않습니다.";
+          : "모든 앱에 적용 · IPv4 원본 포트 1024 이상. 같은 VIP의 다른 포트도 영향을 받으며 종료 시 해제됩니다.";
         fields.replaceChildren(element("h3", "원본 VIP 또는 도메인 · 포트"), source,
           element("h3", "연결할 물리 IP · 포트"), destination);
       } else if (kind.value === "keychain") {
@@ -521,7 +502,7 @@ function renderEditor() {
           dirty = true;
         }, "add-secret"));
       } else if (kind.value === "hosts") {
-        help.textContent = live ? "Mac 전체에 적용 · 첫 변경 시 관리자 인증이 필요합니다." : "한 줄에 IP 주소와 호스트 이름을 입력하세요.";
+        help.textContent = "Mac 전체에 적용 · 첫 변경 시 관리자 인증이 필요합니다.";
         fields.replaceChildren(hosts);
       } else {
         help.textContent = "새로 실행하는 앱에 적용됩니다. 값은 평문으로 저장되니 비밀키는 Keychain을 사용하세요.";
@@ -622,9 +603,9 @@ function renderEditor() {
   testing.replaceChildren();
   if (row.message && (!locked(row) || row.attention))
     testing.append(element("p", row.message, "warning"));
-  if (live && row.attention && row.kind !== "environment" && row.enabled)
+  if (row.attention && row.kind !== "environment" && row.enabled)
     testing.append(button("해제 재시도", () => switchSet(row)));
-  if (live && row.attention && row.kind === "environment") {
+  if (row.attention && row.kind === "environment") {
     testing.append(
       button("복원 재시도", () => switchSet(row)),
       button("기록 해제…", () =>
@@ -635,13 +616,6 @@ function renderEditor() {
         ),
       ),
     );
-  }
-  if (!live && !row.enabled) {
-    const trials = element("details");
-    trials.append(element("summary", "오류 모의 테스트"),
-      button("실패 모의", () => switchSet(row, "failure")),
-      button("외부 변경 모의", () => switchSet(row, "external")));
-    testing.append(trials);
   }
 }
 if (manager) {
@@ -662,20 +636,6 @@ if (manager) {
             ? "연동했습니다. 새 zsh 탭에서 확인하세요."
             : "새 탭 연동을 해제했습니다.",
         ),
-    );
-  });
-  document.querySelector("#mode")!.addEventListener("click", () => {
-    if (dirty) {
-      output.textContent =
-        "편집을 저장하거나 다른 세트를 선택해 변경을 취소하세요.";
-      return;
-    }
-    confirmAction(
-      live
-        ? "데모로 돌아갑니다. Mac 세트 정의와 새 탭 연동 설정은 별도로 유지됩니다."
-        : "데모 상태는 초기화됩니다. Hosts는 앱 실행 후 첫 변경 시 관리자 인증을 거쳐 시스템 전체에 적용되며 종료 후에도 유지됩니다. Mac 세션에서 켠 일반 변수는 새 앱에 전달될 수 있고 종료 후에도 유지됩니다. 일반 값은 평문으로 저장되고 명령 인자에 노출됩니다. 토큰은 비밀키로만 등록하세요. 비밀키는 Keychain에서만 관리합니다.",
-      live ? "데모로 전환" : "Mac 세션 사용",
-      () => change({ action: "mode", target: !live }),
     );
   });
   document.querySelector("#add")!.addEventListener("click", () => select(""));

@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io::ErrorKind, net::IpAddr, path::Path};
+use std::{collections::BTreeMap, fs, net::IpAddr, path::Path};
 
 pub type Result<T> = std::result::Result<T, String>;
 pub type Entries = BTreeMap<String, String>;
-const SAMPLE: &str = include_str!("../../examples/config.sample.json");
+#[cfg(test)]
+const SAMPLE: &str = include_str!("switching/fixture.json");
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -232,10 +233,11 @@ impl Config {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn load(path: &Path) -> Result<Self> {
         let raw = match fs::read_to_string(path) {
             Ok(raw) => raw,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let sample = Self::parse(SAMPLE)?;
                 sample.store(path)?;
                 return Ok(sample);

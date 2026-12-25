@@ -1,6 +1,6 @@
 # 구현 설계 초안
 
-사용자가 선택한 기술은 **Rust와 macOS**다. M1은 데모 전용이다. 아래 실제 OS 연동은 검증 전 설계다. 기능별 계약은 [요구사항](REQUIREMENTS.md), 실측할 내용은 [macOS 검증 계획](MACOS_POC.md)에 있다.
+사용자가 선택한 기술은 **Rust와 macOS**다. 일반 앱은 Mac 세션만 사용한다. 기능별 계약은 [요구사항](REQUIREMENTS.md), 실측할 내용은 [macOS 검증 계획](MACOS_POC.md)에 있다.
 
 ## 1. 처음 필요한 구성
 
@@ -24,7 +24,7 @@ M1은 React, Positioner, 직접적인 Tokio 의존성 없이 시작한다. 설�
 | `src-tauri/src/tray.rs` | 아이콘 클릭, 위치 계산, 포커스, 창 재사용, 종료 |
 | `commands.rs` | Tauri 요청을 Rust 함수에 연결하고 화면에 필요한 필드만 반환 |
 | `config.rs` | 세트 모델, 파일 저장, 버전, 입력 검증 |
-| `switching.rs` | 현재 상태 조회, 충돌 검사, 적용 순서, 결과 확인, 복원 |
+| `session.rs` | 현재 상태 조회, 충돌 검사, 적용 순서, 결과 확인, 복원 |
 | `hosts.rs` · `environment.rs` | 파일의 관리 구간과 사용자 세션 변수 처리. 파일 변환과 실제 쓰기를 분리 |
 | `secrets.rs` · `forwarding.rs` | 기능을 채택한 단계에서만 추가 |
 
@@ -42,11 +42,11 @@ M1은 React, Positioner, 직접적인 Tokio 의존성 없이 시작한다. 설�
 | `set_enabled(id, target)` | 목표 상태를 명시해 같은 요청을 두 번 받아도 다시 뒤집히지 않도록 한다. |
 | `disable_all()` | 세트별 해제 결과를 반환한다. 실패한 세트를 숨기지 않는다. |
 
-데모의 비밀값 예시는 읽기 전용이다. Mac 세션의 비밀키는 관리 창 전용 `secret` 명령으로 등록·교체·해제한다. 입력은 세트 ID·키 이름·작업뿐이다.
+Mac 세션의 비밀키는 관리 창 전용 `secret` 명령으로 등록·교체·해제한다. 입력은 세트 ID·키 이름·작업뿐이다.
 
 ## 3. 저장되는 값과 관찰되는 값
 
-[config.sample.json](../examples/config.sample.json)이 제안 형식의 기준이다. 테스트용 가상 주소와 가짜 참조만 있다. 평문 변수는 `source = plain`과 `value`를, 민감 변수는 `source = keychain`과 `secretRef`를 쓴다. 두 필드가 섞인 입력은 거부한다. 세트 이름 변경이 Keychain 참조나 내부 ID를 바꾸지 않도록 한다.
+[단위 테스트 데이터](../src-tauri/src/switching/fixture.json)는 초기 설정 형식을 검증한다. 테스트용 가상 주소와 가짜 참조만 있다. 평문 변수는 `source = plain`과 `value`를, 민감 변수는 `source = keychain`과 `secretRef`를 쓴다. 두 필드가 섞인 입력은 거부한다. 세트 이름 변경이 Keychain 참조나 내부 ID를 바꾸지 않도록 한다.
 
 | 데이터 | 다루는 방법 |
 | --- | --- |
@@ -55,7 +55,7 @@ M1은 React, Positioner, 직접적인 Tokio 의존성 없이 시작한다. 설�
 | 실제 변경의 복원 정보 | 필요한 키와 변경 전 존재 여부, 마지막으로 쓴 상태, 대상 세션을 보관한다. 기존 값이 민감할 수 있어 보호된 저장소를 쓰거나 안전하게 보관할 수 없는 덮어쓰기를 거부한다. |
 | 비밀값 | Keychain에서 관리한다. 입력값을 받은 후 화면 상태를 정리하고 실제 값이 로그나 진단 정보에 들어가지 않도록 한다. |
 
-설정 파일은 임시 파일에 쓴 뒤 교체한다. 앱이 저장한 마지막 의도는 재시작 시 비교 자료로만 쓴다. 첫 데모와 실제 모드의 저장 경로를 분리하고 샘플을 실제 적용 대상으로 자동 승격하지 않는다.
+설정 파일은 임시 파일에 쓴 뒤 교체한다. 앱이 저장한 마지막 의도는 재시작 시 비교 자료로만 쓴다. 샘플과 모의 전환기(`switching.rs`)는 단위 테스트에서만 컴파일한다.
 
 ## 4. 스위치 한 번의 처리 순서
 
@@ -95,11 +95,11 @@ Rust가 활성 ID 목록, 추가 개행 여부와 구간 지문을 `session/host
 
 일반 앱은 첫 실제 변경 시 `osascript`의 관리자 인증으로 내장된 [Hosts 전용 Helper](../src-tauri/src/hosts/replace.pl)를 실행한다. 대상은 `/private/etc/hosts`로 고정한다. Rust가 만든 지문·바이트 범위·16진수 데이터만 넘기며 사용자 입력을 명령으로 실행하지 않는다. 별도 상주 서비스 없이 시스템 Perl과 cp를 사용한다. 권한 프로세스는 원본 잠금, 지문·구간·권한 확인, 직전 백업, 같은 파일시스템에서 임시본 작성과 재확인 후 rename을 수행한다. 잠금을 무시하는 외부 프로그램이 마지막 검사와 교체 사이에 쓰는 경쟁까지 없애지는 못한다. 테스트와 smoke 빌드는 관리자 인증 없이 임시 파일만 대상으로 한다.
 
-인증 연결은 세트나 창이 아니라 앱 전체 상태인 `Workspace`가 소유한다. 앱은 비공개 임시 Unix 소켓에서 `libc::getpeereid`로 상대 UID가 root인지 확인하고 Helper는 macOS의 `LOCAL_PEERPID`로 앱 PID를 확인한다. 연결 직후 수신 소켓과 임시 경로를 제거한다. 이후 같은 연결로만 요청하며 비밀번호나 인증 정보를 저장하지 않는다. 앱 종료·비정상 종료로 연결이 닫히면 Helper도 종료한다. 쓰기 전에 연결이 끊긴 경우 다시 인증하며, 쓰기 도중 응답이 끊기면 자동 재전송하지 않고 파일을 대조한다.
+인증 연결은 세트나 창이 아니라 `Workspace` 안의 세션이 보유한 Hosts 작성기가 소유한다. 앱은 비공개 임시 Unix 소켓에서 `libc::getpeereid`로 상대 UID가 root인지 확인하고 Helper는 macOS의 `LOCAL_PEERPID`로 앱 PID를 확인한다. 연결 직후 수신 소켓과 임시 경로를 제거한다. 이후 같은 연결로만 요청하며 비밀번호나 인증 정보를 저장하지 않는다. 앱 종료·비정상 종료로 연결이 닫히면 Helper도 종료한다. 쓰기 전에 연결이 끊긴 경우 다시 인증하며, 쓰기 도중 응답이 끊기면 자동 재전송하지 않고 파일을 대조한다.
 
 ### 일반 환경변수
 
-M2에서는 관리 창의 명시적 선택으로 두 창을 함께 전환한다. Rust의 `Mode`가 데모와 실제 저장소를 분리하고, 요청에 담긴 모드가 다르면 변경을 거부한다. `demo/use-session`은 선택 표시일 뿐이다. `session/config.json`은 빈 목록으로 시작한다. 세션 폴더의 파일 잠금으로 다른 앱 인스턴스의 중복 적용을 차단한다.
+두 창은 동일한 Mac 세션을 사용한다. 기존 `session/config.json`과 복원 기록을 그대로 사용하며 처음에는 빈 목록으로 시작한다. 과거 `demo/` 아래의 설정과 모드 선택 표시는 읽거나 수정하지 않는다. 세션 폴더의 파일 잠금으로 다른 앱 인스턴스의 중복 적용을 차단한다.
 
 `environment.rs`는 macOS Security 프레임워크의 SessionGetInfo와 부팅 UUID를 함께 사용한다. Aqua 세션에서만 절대 경로의 launchctl을 셸 없이 호출한다. 미등록과 빈 값은 출력 바이트로 구분한다. 평문 값은 명령 인자에도 노출되므로 인증 정보는 지원하지 않는다. 비어 있지 않은 기존 값은 비밀 여부를 알 수 없어 덮어쓰지 않는다. 키 이름 차단은 보조 수단이지 비밀값 탐지 보장이 아니다.
 
@@ -129,11 +129,11 @@ M4에서 [Rust 세션](../src-tauri/src/session/secrets.rs)은 저장된 비밀�
 
 사용자 확인: 사내 처리기는 `environment.getProperty("vault-config.token")`으로 읽는다. Vault URL 변경에는 사내 라이브러리 수정이 필요하므로 프록시는 우선 제외한다. 개인 로컬 설정으로 앱 JVM에만 연동 모듈을 추가하고, 사내 처리기보다 먼저 Spring `PropertySource`에서 `VAULT_ACCESS_TOKEN`을 제공하는 방식을 검증한다. OS 환경변수나 JVM 시스템 속성에 토큰을 쓰지 않는다.
 
-사내 처리기를 수정할 수 있으면 [SecretResolver](../examples/spring-secrets/src/main/java/local/secrets/SecretResolver.java)로 조회 호출만 감싸는 방식을 우선한다. 기본값은 기존 Spring 조회다. 로컬에서 Keychain을 명시적으로 선택하면 공급자만 호출하고 Spring에 값을 등록하지 않는다. 실패 시 기존 토큰을 대신 사용하지 않는다. 기존 처리기를 수정할 수 없는 경우에만 임시 PropertySource를 별도로 검토한다. 로컬 프로필이나 모듈 로드 자체는 호출자 인증이 아니다. 토큰을 받는 JVM 내부 코드는 신뢰 범위에 포함된다.
+사내 처리기를 수정할 수 있으면 SecretResolver로 조회 호출만 감싸는 방식을 우선한다. 기본값은 기존 Spring 조회다. 로컬에서 Keychain을 명시적으로 선택하면 공급자만 호출하고 Spring에 값을 등록하지 않는다. 실패 시 기존 토큰을 대신 사용하지 않는다. 기존 처리기를 수정할 수 없는 경우에만 임시 PropertySource를 별도로 검토한다. 로컬 프로필이나 모듈 로드 자체는 호출자 인증이 아니다. 토큰을 받는 JVM 내부 코드는 신뢰 범위에 포함된다.
 
 ### M4.2 · macOS 직접 조회
 
-[공급자](../examples/spring-secrets/src/main/java/local/secrets/MacKeychainSupplier.java)는 [JNI](../examples/spring-secrets/src/mac/keychain.m)로 앱 JVM 안에서 Security.framework를 호출한다. 서비스와 계정이 정확히 일치하는 단일 일반 암호 참조만 읽는다. 별도 조회 프로세스·DevSwitch 소켓·세트 인증·신뢰 목록은 없다. 이미 읽은 값과 발급된 자격 증명은 회수하지 못한다. 공유 JVM의 코드 서명 조건만으로는 Spring 프로젝트를 식별할 수 없다. [검증](MACOS_POC.md#p4--keychain)
+공급자는 JNI로 앱 JVM 안에서 Security.framework를 호출한다. 서비스와 계정이 정확히 일치하는 단일 일반 암호 참조만 읽는다. 별도 조회 프로세스·DevSwitch 소켓·세트 인증·신뢰 목록은 없다. 이미 읽은 값과 발급된 자격 증명은 회수하지 못한다. 공유 JVM의 코드 서명 조건만으로는 Spring 프로젝트를 식별할 수 없다. [검증](MACOS_POC.md#p4--keychain)
 
 ### C · 신뢰 등록 단위 (백로그만 유지)
 

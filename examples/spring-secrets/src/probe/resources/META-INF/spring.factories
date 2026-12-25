@@ -1,4 +1,0 @@
-org.springframework.boot.env.EnvironmentPostProcessor=\
-example.Probe$Before,\
-example.Probe$Library,\
-example.Probe$After

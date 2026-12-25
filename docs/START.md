@@ -15,7 +15,7 @@ Astra를 쓰고 싶다면 `/model` 목록에서 계정에 표시되는 Astra를 
 ## 요청 A · 설계 독립 검토
 
 ```text
-DevSwitch의 초기 설계를 독립적으로 검토해줘. AGENTS.md, README.md, docs/의 요구사항·아키텍처·검증 계획·로드맵, examples/config.sample.json을 읽어줘.
+DevSwitch의 초기 설계를 독립적으로 검토해줘. AGENTS.md, README.md, docs/의 요구사항·아키텍처·검증 계획·로드맵, src-tauri/src/switching/fixture.json을 읽어줘.
 
 이번에는 읽기 전용 검토만 진행해. 파일 작성·수정, 프로젝트 생성, 패키지 설치, 실제 Mac 설정 변경, 사내 네트워크 접근은 하지 마.
 

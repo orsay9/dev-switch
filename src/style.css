@@ -84,15 +84,6 @@ b {
   color: var(--green);
   font-weight: 600;
 }
-.demo {
-  color: #4c6960;
-  font-size: 12px;
-  margin-left: auto;
-  font-weight: 600;
-  background: #e7eeeb;
-  padding: 3px 8px;
-  border-radius: 20px;
-}
 nav,
 article {
   flex: 1;
@@ -285,15 +276,6 @@ dialog p {
 dialog::backdrop {
   background: #13271f40;
 }
-#mode {
-  margin-top: 8px;
-  color: var(--green);
-}
-.demo.live {
-  background: #dcefe6;
-  color: #116545;
-  font-weight: 600;
-}
 dialog {
   max-width: 410px;
 }
@@ -450,10 +432,9 @@ aside .set-text .name, .panel .set-text .name { font-size: 13px; margin-bottom: 
 aside .set-text { text-align: left; }
 aside .state { max-width: 70px; text-align: right; font-size: 11px; }
 .active-dot { width: 7px; height: 7px; border-radius: 50%; background: #16805c; margin-right: 5px; }
-aside #mode, aside #zsh { font-size: 12px; border-color: transparent; background: transparent; }
-aside #mode:hover, aside #zsh:hover { background: #e3efe9; }
+aside #zsh { font-size: 12px; border-color: transparent; background: transparent; }
+aside #zsh:hover { background: #e3efe9; }
 article > .set-help { margin: 10px 0; color: #526860; }
-.testing summary { font-size: 12px; color: #63776f; cursor: pointer; }
 .list-tools { display: flex; gap: 4px; }
 .list-tools .reorder { color: var(--green); }
 .set-line[draggable=true] { min-height: 62px; cursor: grab; user-select: none; -webkit-user-select: none; }

@@ -83,16 +83,13 @@ fn entries(set: &Set) -> Result<BTreeMap<String, String>> {
 }
 
 impl<E: Environment> Session<E> {
-    pub fn with_authorization(mut self, auth: &crate::hosts::Authorization) -> Self {
-        self.hosts.auth = auth.clone();
-        self
-    }
     pub fn zsh_status(&self, home: &std::path::Path) -> Result<bool> {
         zsh::status(&self.path, home)
     }
     pub fn configure_zsh(&self, home: &std::path::Path, enable: bool) -> Result<()> {
         zsh::configure(&self.path, home, enable)
     }
+    #[cfg(test)]
     pub fn has_records(&self) -> bool {
         !self.proxies.ids().is_empty()
             || !self.journal.is_empty()

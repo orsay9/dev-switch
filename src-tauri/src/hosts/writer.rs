@@ -18,7 +18,7 @@ const SCRIPT: &str = include_str!("replace.pl");
 const FAILED: &str = "권한 작업 실패 · 시스템 상태를 확인하세요.";
 const DISCONNECTED: &str = "Hosts 인증 연결 종료 · 적용 상태를 확인하고 다시 시도하세요.";
 
-// Workspace가 마지막 참조를 보유한다. 창이나 모드를 바꿔도 인증은 유지된다.
+// 한 세션의 Hosts가 보유하므로 창을 닫아도 인증은 유지된다.
 #[derive(Clone, Default)]
 pub struct Authorization(Arc<Mutex<Option<Helper>>>);
 
