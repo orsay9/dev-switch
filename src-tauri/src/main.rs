@@ -5,8 +5,6 @@ mod proxy;
 mod session;
 #[cfg(feature = "smoke")]
 mod smoke;
-#[cfg(test)]
-mod switching;
 mod tray;
 
 use config::{Result, Set};

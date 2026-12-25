@@ -109,8 +109,7 @@ impl Owned {
             let Data::Hosts { content } = &set.data else {
                 return Err(DAMAGED.into());
             };
-            for key in set.entries()?.into_keys() {
-                let name = &key[5..];
+            for name in set.host_aliases()?.into_keys() {
                 if let Some(other) = names.insert(name.to_owned(), set) {
                     return Err(format!(
                         "{name} · ‘{}’와 ‘{}’ 충돌 · 켜진 세트를 먼저 꺼주세요.",

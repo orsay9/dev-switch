@@ -87,7 +87,7 @@ pub fn run() -> Check<()> {
     let set = Set {
         id: "probe".into(),
         name: "probe".into(),
-        data: Data::Proxy {
+        data: crate::config::Data::Proxy {
             all_programs: true,
             program: String::new(),
             vip: VIP.to_string(),
