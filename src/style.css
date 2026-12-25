@@ -441,3 +441,9 @@ article > .set-help { margin: 10px 0; color: #526860; }
 .grip { color: #7d928b; font-size: 19px; }
 .move { padding: 4px 9px; font-size: 16px; }
 .set-line.drop-target { background: #e3f4eb; box-shadow: inset 3px 0 var(--green); }
+
+.cleanup { margin: 20px 0; color: #53665f; font-size: 12px; line-height: 1.6; }
+.cleanup summary { cursor: pointer; }
+.cleanup ol { padding-left: 20px; }
+.cleanup code { user-select: text; overflow-wrap: anywhere; }
+#upgrade-zsh { margin-top: 4px; font-size: 12px; }

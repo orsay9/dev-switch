@@ -34,6 +34,56 @@ pub struct Session<E> {
     _lock: File,
 }
 
+fn read_journal(dir: &std::path::Path) -> Result<Journal> {
+    match crate::config::read_state(&dir.join("recovery.json")) {
+        Ok(raw) => serde_json::from_slice(&raw)
+            .map_err(|_| "복원 기록 손상 · 자동 변경을 중단했습니다.".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Journal::new()),
+        Err(_) => Err("복원 기록을 읽지 못했습니다.".into()),
+    }
+}
+
+// Apply new heuristics to saves and ON, not to reading or restoring old sets.
+fn check_plain(set: &Set) -> Result<()> {
+    let Data::Environment { variables } = &set.data else {
+        return Ok(());
+    };
+    for variable in variables {
+        let crate::config::Variable::Plain { key, value } = variable else {
+            continue;
+        };
+        let name = key.to_ascii_uppercase().replace('_', "");
+        let text = value.trim();
+        let credentials = text.split_once("://").is_some_and(|(_, rest)| {
+            rest.split(['/', '?', '#']).next().is_some_and(|host| {
+                host.split_once('@')
+                    .is_some_and(|(user, _)| user.contains(':'))
+            })
+        });
+        if [
+            "PRIVATEKEY",
+            "ACCESSKEY",
+            "AUTHORIZATION",
+            "PASSPHRASE",
+            "SIGNINGKEY",
+        ]
+        .iter()
+        .any(|part| name.contains(part))
+            || key.split('_').any(|part| part.eq_ignore_ascii_case("pwd"))
+            || text
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+            || (text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----"))
+            || credentials
+        {
+            return Err(
+                "인증 정보로 보이는 항목입니다. 일반 변수 대신 Keychain을 사용하세요.".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn entries(set: &Set) -> Result<BTreeMap<String, String>> {
     if set.locked() || !matches!(set.data, Data::Environment { .. }) {
         return Err("Mac 세션은 일반 환경변수만 지원합니다.".into());
@@ -55,7 +105,9 @@ fn entries(set: &Set) -> Result<BTreeMap<String, String>> {
         .iter()
         .any(|s| upper.contains(s))
         {
-            return Err(format!("{key} · 인증 정보는 등록할 수 없습니다."));
+            return Err(
+                "인증 정보는 일반 변수에 등록할 수 없습니다. Keychain을 사용하세요.".into(),
+            );
         }
         if matches!(
             upper.as_str(),
@@ -83,10 +135,14 @@ fn entries(set: &Set) -> Result<BTreeMap<String, String>> {
 }
 
 impl<E: Environment> Session<E> {
-    pub fn zsh_status(&self, home: &std::path::Path) -> Result<bool> {
+    pub fn zsh_status(&self, home: &std::path::Path) -> Result<zsh::LinkState> {
         zsh::status(&self.path, home)
     }
     pub fn configure_zsh(&self, home: &std::path::Path, enable: bool) -> Result<()> {
+        if enable {
+            self.check_config()?;
+            self.check_journal()?;
+        }
         zsh::configure(&self.path, home, enable)
     }
     #[cfg(test)]
@@ -96,36 +152,66 @@ impl<E: Environment> Session<E> {
             || !self.hosts.ids().is_ok_and(|ids| ids.is_empty())
     }
     pub fn open(path: PathBuf, env: E) -> Result<Self> {
-        fs::create_dir_all(&path).map_err(|_| "Mac 설정 폴더를 만들 수 없습니다.")?;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+        // Even an empty Proxy marker exposes its VIP in the filename.
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&path)
+            .map_err(|_| "Mac 설정 폴더를 만들 수 없습니다.")?;
+        let directory = File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&path)
+            .map_err(|_| "Mac 설정 폴더를 확인하세요.")?;
+        let mut permissions = directory
+            .metadata()
+            .map_err(|_| "설정 폴더 권한 조회 실패")?
+            .permissions();
+        if permissions.mode() & 0o077 != 0 {
+            permissions.set_mode(permissions.mode() & !0o077);
+            directory
+                .set_permissions(permissions)
+                .map_err(|_| "설정 폴더 접근 제한 실패")?;
+        }
         let lock = File::options()
             .write(true)
             .create(true)
             .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path.join("lock"))
             .map_err(|_| "세션 잠금 실패")?;
         lock.try_lock()
             .map_err(|_| "다른 DevSwitch가 실행 중입니다. 한 앱만 실행하세요.")?;
         let file = path.join("config.json");
-        let config = match fs::read_to_string(&file) {
-            Ok(raw) => Config::parse(&raw)?,
+        let config = match Config::read(&file) {
+            Ok(config) => config,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if ["recovery.json", "hosts-state.json"]
+                    .iter()
+                    .any(|name| path.join(name).try_exists().unwrap_or(true))
+                {
+                    return Err(
+                        "복원 기록은 있지만 설정 파일이 없습니다. 원본을 확인하세요.".into(),
+                    );
+                }
                 let empty = Config::parse(r#"{"version":1,"sets":[]}"#)?;
                 empty.store(&file)?;
                 empty
             }
-            _ => return Err("Mac 설정 읽기 실패".into()),
+            _ => {
+                return Err(
+                    "설정 파일 형식과 권한을 확인하세요. 원본은 변경하지 않았습니다.".into(),
+                )
+            }
         };
         for set in &config.sets {
             if matches!(set.data, Data::Environment { .. }) {
                 secrets::validate(set)?;
             }
         }
-        let journal: Journal = match fs::read(path.join("recovery.json")) {
-            Ok(raw) => serde_json::from_slice(&raw)
-                .map_err(|_| "복원 기록 손상 · 자동 변경을 중단했습니다.")?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            _ => return Err("복원 기록을 읽지 못했습니다.".into()),
-        };
+        let journal = read_journal(&path)?;
         let mut owned = HashSet::new();
         for (id, records) in &journal {
             let vars = entries(
@@ -200,6 +286,7 @@ impl<E: Environment> Session<E> {
         if let Some(set) = &draft {
             if matches!(set.data, Data::Environment { .. }) {
                 secrets::validate(set)?;
+                check_plain(set)?;
             }
         }
         if id.is_empty() {
@@ -233,9 +320,10 @@ impl<E: Environment> Session<E> {
     }
 
     fn check_config(&self) -> Result<()> {
-        let raw =
-            fs::read_to_string(self.path.join("config.json")).map_err(|_| "Mac 설정 읽기 실패")?;
-        if Config::parse(&raw)? != self.config {
+        if Config::read(&self.path.join("config.json"))
+            .map_err(|_| "설정 파일 형식과 권한을 확인하세요.")?
+            != self.config
+        {
             return Err("설정이 외부에서 변경됐습니다. 다시 시작하세요.".into());
         }
         Ok(())
@@ -343,6 +431,9 @@ impl<E: Environment> Session<E> {
         }
         self.check_config()?;
         let is_hosts = matches!(self.find(id)?.data, Data::Hosts { .. });
+        if !is_hosts {
+            self.check_journal()?;
+        }
         self.errors.remove(id);
         let result = if is_hosts {
             self.hosts.change(&self.config, Some((id, target)))
@@ -374,7 +465,15 @@ impl<E: Environment> Session<E> {
         result
     }
 
+    fn check_journal(&self) -> Result<()> {
+        if read_journal(&self.path)? != self.journal {
+            return Err("복원 기록이 외부에서 변경됐습니다. 원본을 확인하세요.".into());
+        }
+        Ok(())
+    }
+
     fn enable(&mut self, id: &str) -> Result<()> {
+        check_plain(self.find(id)?)?;
         let session = self.env.session()?;
         let vars = entries(self.find(id)?)?;
         if let Some(records) = self.journal.get(id) {
@@ -522,6 +621,8 @@ impl<E: Environment> Session<E> {
     }
 
     pub fn forget(&mut self, id: &str) -> Result<()> {
+        self.check_config()?;
+        self.check_journal()?;
         let session = self.env.session()?;
         let items = self.journal.get(id).ok_or("미해결 기록이 없습니다.")?;
         for (key, r) in items {

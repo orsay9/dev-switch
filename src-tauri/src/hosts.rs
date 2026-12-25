@@ -162,7 +162,7 @@ impl Hosts {
         })
     }
     fn load(&self) -> Result<State> {
-        match fs::read(&self.record) {
+        match crate::config::read_state(&self.record) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| IO.into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
             Err(_) => Err(IO.into()),

@@ -10,7 +10,9 @@ use std::{
 };
 
 mod install;
-pub use install::{configure, status};
+#[cfg(test)]
+pub(super) use install::test_block;
+pub use install::{configure, status, LinkState};
 
 #[derive(Default, Serialize, Deserialize)]
 struct History {
@@ -28,7 +30,7 @@ fn fingerprint(value: &str) -> [u8; 32] {
 }
 
 fn load<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
-    match fs::read(path) {
+    match crate::config::read_state(path) {
         Ok(raw) => serde_json::from_slice(&raw).map_err(|_| "zsh 기록 형식 오류".into()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
         Err(_) => Err("zsh 기록 읽기 실패".into()),
@@ -241,7 +243,7 @@ mod tests {
             home.join(".zshrc"),
             format!(
                 "{}export DEVSWITCH_USER=mine\n",
-                include_str!("startup.zsh")
+                test_block(&fs::read(&bridge).unwrap())
             ),
         )
         .unwrap();
@@ -251,5 +253,16 @@ mod tests {
             assert!(out.status.success(), "zsh {flag}: {:?}", out.status);
             assert!(!home.join("DANGER").exists());
         }
+        fs::write(&bridge, b"#!/bin/sh\n/usr/bin/touch DANGER\n").unwrap();
+        let out = Command::new("/bin/zsh")
+            .env_clear()
+            .env("HOME", home)
+            .env("ZDOTDIR", home)
+            .current_dir(home)
+            .args(["-ic", "[[ $DEVSWITCH_USER == mine ]]"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(!home.join("DANGER").exists());
     }
 }

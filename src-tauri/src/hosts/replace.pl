@@ -7,7 +7,7 @@ use Fcntl qw(:flock);
 use IO::Handle;
 use File::Temp ();
 use IO::Socket::UNIX;
-use Socket qw(SOCK_STREAM);
+use Socket qw(SOCK_STREAM AF_INET AF_INET6 inet_pton);
 $ENV{PATH}='/usr/bin:/bin';
 my $dir='/private/etc';
 my $file="$dir/hosts";
@@ -15,8 +15,27 @@ my $vault="$dir/.devswitch-backup";
 sub valid {
     my ($data)=@_;
     return 1 if $data eq '';
-    return $data =~ /\A\n?# BEGIN DEVSWITCH\n[^\x00]*\n# END DEVSWITCH\n\z/ &&
-        (()=$data =~ /^# (?:BEGIN|END) DEVSWITCH$/mg)==2;
+    return 0 unless length($data)<=32768 &&
+        $data =~ /\A\n?# BEGIN DEVSWITCH\n([^\x00]*)# END DEVSWITCH\n\z/;
+    my $body=$1;
+    return 0 if length($body) && $body !~ /\n\z/;
+    for my $line (split /\n/,$body) {
+        $line =~ s/\r\z//;
+        return 0 if $line =~ /\r|(?:BEGIN|END)\s+DEVSWITCH/i;
+        $line =~ s/#.*//;
+        my @fields=grep { length } split /[ \t]+/,$line;
+        next unless @fields;
+        my $ip=shift @fields;
+        return 0 unless @fields && (inet_pton(AF_INET,$ip) || inet_pton(AF_INET6,$ip));
+        for (@fields) {
+            s/\.\z//;
+            return 0 unless length($_) && length($_)<=253 && /[^0-9.]/;
+            for (split /\./,$_,-1) {
+                return 0 unless /\A[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\z/;
+            }
+        }
+    }
+    return 1;
 }
 sub read_bytes {
     open my $in,'<',$_[0] or die;
@@ -40,12 +59,19 @@ sub replace_block {
     open my $lock,'<',$file or die;
     flock($lock,LOCK_EX|LOCK_NB) or die;
     my $inode=(stat $lock)[1];
+    die if -s $file > 8*1024*1024;
     my $old=read_bytes($file);
     die unless sha256_hex($old) eq $hash && $start+$length<=length($old);
     die unless valid(substr($old,$start,$length)) && valid($block);
     die if !$length && $start!=length($old);
+    if ($start && substr($old,$start-1,1) ne "\n") {
+        die if $length && substr($old,$start,1) ne "\n";
+        die if length($block) && substr($block,0,1) ne "\n";
+        die if !length($block) && $start+$length<length($old) && substr($old,$start+$length,1) ne "\n";
+    }
     my $new=$old;
     substr($new,$start,$length)=$block;
+    die if length($new)>8*1024*1024;
     umask 0077;
     mkdir($vault,0700) unless -e $vault;
     my @v=lstat($vault);
@@ -64,6 +90,7 @@ sub replace_block {
     die unless metadata($file) eq $meta && (stat $file)[1]==$inode && read_bytes($file) eq $old;
     rename($copy,$file) or die;
     die unless read_bytes($file) eq $new && metadata($file) eq $meta;
+    unlink("$vault/previous") or die;
 }
 
 # Darwin sys/un.h: SOL_LOCAL, LOCAL_PEERPID. Refuse a substituted listener.

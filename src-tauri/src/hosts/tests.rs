@@ -14,10 +14,7 @@ fn round_trip() {
     fs::write(&h.path, original).unwrap();
     let c = config();
     h.change(&c, Some(("a", true))).unwrap();
-    assert_eq!(
-        fs::read(dir.path().join(".devswitch-backup/previous")).unwrap(),
-        original
-    );
+    assert!(!dir.path().join(".devswitch-backup/previous").exists());
     assert!(h
         .change(&c, Some(("c", true)))
         .unwrap_err()
@@ -27,6 +24,7 @@ fn round_trip() {
     assert_eq!(h.status(&c).unwrap(), BTreeSet::from(["b".into()]));
     h.change(&c, None).unwrap();
     assert_eq!(h.read().unwrap(), original);
+    assert!(!dir.path().join(".devswitch-backup/previous").exists());
 }
 
 #[test]

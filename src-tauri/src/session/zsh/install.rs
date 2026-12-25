@@ -5,7 +5,25 @@ use std::{
     process::Command,
 };
 
-const BLOCK: &[u8] = include_bytes!("../startup.zsh");
+const BLOCK: &[u8] = include_bytes!("../startup-v1.zsh");
+
+#[derive(Serialize, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkState {
+    Off,
+    Legacy,
+    Verified,
+}
+
+fn block(digest: &[u8; 32]) -> String {
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    include_str!("../startup.zsh").replace("__BRIDGE_SHA256__", &hex)
+}
+
+#[cfg(test)]
+pub(crate) fn test_block(binary: &[u8]) -> String {
+    block(&Sha256::digest(binary).into())
+}
 const MARK: &[u8] = b"DevSwitch zsh";
 const BRIDGE: &str = "zsh-bridge";
 const OWNER: &str = "zsh-install.json";
@@ -40,7 +58,7 @@ fn read_rc(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn inspect(dir: &Path, rc: &[u8]) -> Result<Option<Owner>> {
+fn inspect(dir: &Path, rc: &[u8]) -> Result<Option<(Owner, LinkState)>> {
     let count = rc.windows(MARK.len()).filter(|w| *w == MARK).count();
     let owner = dir.join(OWNER);
     let bridge = dir.join(BRIDGE);
@@ -51,25 +69,34 @@ fn inspect(dir: &Path, rc: &[u8]) -> Result<Option<Owner>> {
         return Ok(None);
     }
     if count != 2
-        || !rc.windows(BLOCK.len()).any(|w| w == BLOCK)
-        || !fs::symlink_metadata(&bridge).is_ok_and(|m| m.is_file() && m.mode() & 0o777 == 0o700)
+        || !fs::symlink_metadata(&bridge)
+            .is_ok_and(|m| m.is_file() && m.nlink() == 1 && m.mode() & 0o777 == 0o700)
     {
         return Err(CONFLICT.into());
     }
-    serde_json::from_slice(&fs::read(owner).map_err(|_| CONFLICT)?)
-        .map(Some)
-        .map_err(|_| CONFLICT.into())
+    let owner: Owner =
+        serde_json::from_slice(&crate::config::read_state(&owner).map_err(|_| CONFLICT)?)
+            .map_err(|_| CONFLICT)?;
+    let current = block(&owner.digest);
+    let state = if rc.windows(current.len()).any(|w| w == current.as_bytes()) {
+        LinkState::Verified
+    } else if rc.windows(BLOCK.len()).any(|w| w == BLOCK) {
+        LinkState::Legacy
+    } else {
+        return Err(CONFLICT.into());
+    };
+    Ok(Some((owner, state)))
 }
 
-pub fn status(dir: &Path, home: &Path) -> Result<bool> {
+pub fn status(dir: &Path, home: &Path) -> Result<LinkState> {
     // 최초 동의 전에는 사용자 시작 파일을 읽지 않는다.
     if !dir.join(OWNER).try_exists().map_err(|_| IO_ERROR)?
         && !dir.join(BRIDGE).try_exists().map_err(|_| IO_ERROR)?
     {
-        return Ok(false);
+        return Ok(LinkState::Off);
     }
     let rc = read_rc(&home.join(".zshrc"))?;
-    Ok(inspect(dir, rc.as_deref().unwrap_or_default())?.is_some())
+    Ok(inspect(dir, rc.as_deref().unwrap_or_default())?.map_or(LinkState::Off, |(_, state)| state))
 }
 
 // 원본은 수정하지 않고 같은 디렉터리에서 교체한다. 기존 모드·ACL·확장 속성은 macOS cp -p로 보존한다.
@@ -119,24 +146,44 @@ pub fn configure(dir: &Path, home: &Path, enable: bool) -> Result<()> {
     let old = read_rc(&path)?;
     let bytes = old.as_deref().unwrap_or_default();
     let owner = inspect(dir, bytes)?;
-    if enable == owner.is_some() {
+    if !enable && owner.is_none() {
         return Ok(());
     }
-    if let Some(owner) = owner {
+    if let Some((owner, state)) = owner {
         let bridge = dir.join(BRIDGE);
         if owner.digest
-            != <[u8; 32]>::from(Sha256::digest(fs::read(&bridge).map_err(|_| IO_ERROR)?))
+            != <[u8; 32]>::from(Sha256::digest(
+                crate::config::read_state(&bridge).map_err(|_| IO_ERROR)?,
+            ))
         {
             return Err(CONFLICT.into());
         }
+        let current = block(&owner.digest);
+        let installed = if state == LinkState::Legacy {
+            BLOCK
+        } else {
+            current.as_bytes()
+        };
         let start = bytes
-            .windows(BLOCK.len())
-            .position(|w| w == BLOCK)
+            .windows(installed.len())
+            .position(|w| w == installed)
             .ok_or(CONFLICT)?;
         if start > 0 && bytes[start - 1] != b'\n' {
             return Err(CONFLICT.into());
         }
-        let clean = [&bytes[..start], &bytes[start + BLOCK.len()..]].concat();
+        let tail = &bytes[start + installed.len()..];
+        if enable {
+            if state == LinkState::Legacy {
+                replace(
+                    &path,
+                    &old,
+                    &[&bytes[..start], current.as_bytes(), tail].concat(),
+                    false,
+                )?;
+            }
+            return Ok(());
+        }
+        let clean = [&bytes[..start], tail].concat();
         replace(&path, &old, &clean, owner.created && clean.is_empty())?;
         fs::remove_file(bridge).map_err(|_| IO_ERROR)?;
         fs::remove_file(dir.join(OWNER)).map_err(|_| IO_ERROR)?;
@@ -162,7 +209,12 @@ pub fn configure(dir: &Path, home: &Path, enable: bool) -> Result<()> {
         let bridge = create(dir, BRIDGE, &binary, 0o700)?;
         let installed = (|| {
             let owner = create(dir, OWNER, &encoded, 0o600)?;
-            let result = replace(&path, &old, &[BLOCK, bytes].concat(), false);
+            let result = replace(
+                &path,
+                &old,
+                &[block(&meta.digest).as_bytes(), bytes].concat(),
+                false,
+            );
             if result.is_err() {
                 let _ = fs::remove_file(owner);
             }
@@ -191,8 +243,15 @@ mod tests {
         fs::set_permissions(&rc, fs::Permissions::from_mode(0o640)).unwrap();
         configure(home, home, true).unwrap();
         configure(home, home, true).unwrap();
-        assert!(status(home, home).unwrap());
-        assert_eq!(fs::read(&rc).unwrap(), [BLOCK, original].concat());
+        assert_eq!(status(home, home).unwrap(), LinkState::Verified);
+        assert_eq!(
+            fs::read(&rc).unwrap(),
+            [
+                test_block(&fs::read(home.join(BRIDGE)).unwrap()).as_bytes(),
+                original
+            ]
+            .concat()
+        );
         fs::OpenOptions::new()
             .append(true)
             .open(&rc)
@@ -227,12 +286,28 @@ mod tests {
     }
 
     #[test]
+    fn legacy_upgrade_checks_binary_and_preserves_user_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let rc = home.join(".zshrc");
+        configure(home, home, true).unwrap();
+        fs::write(&rc, [BLOCK, b"# user"].concat()).unwrap();
+        assert_eq!(status(home, home).unwrap(), LinkState::Legacy);
+        configure(home, home, true).unwrap();
+        assert_eq!(status(home, home).unwrap(), LinkState::Verified);
+        assert!(fs::read(&rc).unwrap().ends_with(b"# user"));
+        fs::write(home.join(BRIDGE), "changed").unwrap();
+        assert!(configure(home, home, true).is_err());
+        assert!(configure(home, home, false).is_err());
+    }
+
+    #[test]
     fn changed_managed_block_is_not_removed() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
         configure(home, home, true).unwrap();
         let path = home.join(".zshrc");
-        let changed = String::from_utf8(BLOCK.to_vec())
+        let changed = fs::read_to_string(&path)
             .unwrap()
             .replace("emulate -L zsh", "# local edit");
         fs::write(&path, &changed).unwrap();

@@ -2,6 +2,30 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, net::IpAddr, path::Path};
 
 pub type Result<T> = std::result::Result<T, String>;
+// Check the opened descriptor, not just the pathname. Never follow a substituted link.
+pub(crate) fn read_state(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::{
+        io::{self, Read},
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    };
+    let mut file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    // SAFETY: geteuid has no arguments or preconditions.
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.mode() & 0o022 != 0
+        || meta.uid() != unsafe { libc::geteuid() }
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 pub type Entries = BTreeMap<String, String>;
 #[cfg(test)]
 const SAMPLE: &str = include_str!("switching/fixture.json");
@@ -120,7 +144,7 @@ impl Set {
                         return Err("변수 이름은 영문 또는 _로 시작하고 영숫자와 _만 허용합니다. NUL은 사용할 수 없습니다.".into());
                     }
                     if entries.insert(format!("env:{key}"), value.into()).is_some() {
-                        return Err(format!("{key} 키가 중복됩니다."));
+                        return Err("환경변수 키가 중복됩니다.".into());
                     }
                 }
             }
@@ -224,8 +248,7 @@ impl Config {
         let mut next = self.clone();
         let item = next.sets.remove(from);
         next.sets.insert(target, item);
-        let raw = fs::read_to_string(path).map_err(|_| "설정 읽기 실패")?;
-        if Self::parse(&raw)? != *self {
+        if Self::read(path).map_err(|_| "설정 읽기 실패")? != *self {
             return Err("외부에서 설정이 변경됐습니다. 앱을 다시 시작하세요.".into());
         }
         next.store(path)?;
@@ -247,6 +270,12 @@ impl Config {
             }
         };
         Self::parse(&raw)
+    }
+
+    pub fn read(path: &Path) -> std::io::Result<Self> {
+        let raw = read_state(path)?;
+        let text = std::str::from_utf8(&raw).map_err(|_| std::io::ErrorKind::InvalidData)?;
+        Self::parse(text).map_err(|_| std::io::ErrorKind::InvalidData.into())
     }
 
     pub fn parse(raw: &str) -> Result<Self> {

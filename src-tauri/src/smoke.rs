@@ -38,6 +38,7 @@ pub fn run_twice() {
             .unwrap();
         assert!(status.success(), "smoke: {phase}");
         if phase == "first" {
+            assert!(!dir.path().join("session/vip-192.0.2.1.pending").exists());
             assert!(!legacy.exists());
             std::fs::create_dir(&legacy).unwrap();
             std::fs::write(legacy.join("config.json"), b"invalid legacy data").unwrap();
@@ -66,6 +67,9 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             check_dock(&editor, true);
             editor.close().unwrap();
             check_dock(&editor, false);
+            // AppKit reports Accessory before the close animation hands off focus.
+            wait(&editor, "!document.hasFocus()");
+            thread::sleep(Duration::from_millis(300));
             assert!(!editor.is_visible().unwrap());
             println!("PASS: launch dashboard, close to menu bar with Dock hidden");
             tray_click(&panel, true);
@@ -78,7 +82,18 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             );
             check_dock(&editor, true);
             if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "restart" {
-                wait(&editor,"Array.from(document.querySelectorAll('.open-set .name'),n=>n.textContent).join('|')==='Local API|Session|VIP|Vault' && document.querySelector('#count').textContent==='0개 켜짐'");
+                wait(&editor,"Array.from(document.querySelectorAll('.open-set .name'),n=>n.textContent).join('|')==='Local API|Session|VIP|Vault' && document.querySelector('#count').textContent==='1개 켜짐'");
+                wait(&panel, "document.querySelector('.toggle[aria-label=\"Local API\"]')?.getAttribute('aria-checked')==='true' && document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='false'");
+                click(&panel, "#off");
+                wait(
+                    &panel,
+                    "document.querySelector('#count').textContent==='0개 켜짐'",
+                );
+                assert_eq!(
+                    std::fs::read(dir.join("session/mock-hosts")).unwrap(),
+                    b"127.0.0.1 localhost"
+                );
+                println!("PASS: quit cleaned up Proxy, restart preserved Hosts until disable all");
                 println!("PASS: restart retained session order and ignored legacy demo data");
                 return;
             }
@@ -86,13 +101,28 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &editor,
                 "!!document.querySelector('.dashboard .empty') && !document.querySelector('.pick')",
             );
+            click(&editor, ".cleanup summary");
+            wait(&editor, "document.querySelector('.cleanup[open] code')?.textContent.includes('Application Support')");
+            click(&editor, ".cleanup summary");
             click(&editor, "#zsh");
             click(&editor, "dialog .danger");
             wait(
                 &editor,
                 "document.querySelector('#zsh').textContent.includes('해제')",
             );
-            assert!(dir.join(".zshrc").is_file());
+            let rc = dir.join(".zshrc");
+            assert!(std::fs::read_to_string(&rc)
+                .unwrap()
+                .contains("DevSwitch zsh v2"));
+            std::fs::write(&rc, include_bytes!("session/startup-v1.zsh")).unwrap();
+            tauri::Emitter::emit(&handle, "changed", ()).unwrap();
+            wait(&editor, "!document.querySelector('#upgrade-zsh').hidden");
+            click(&editor, "#upgrade-zsh");
+            click(&editor, "dialog .danger");
+            wait(&editor, "document.querySelector('#upgrade-zsh').hidden");
+            assert!(std::fs::read_to_string(&rc)
+                .unwrap()
+                .contains("DevSwitch zsh v2"));
             click(&editor, "#zsh");
             click(&editor, "dialog .danger");
             wait(
@@ -231,6 +261,25 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.querySelector('#count').textContent==='0개 켜짐'",
             );
             println!("PASS: dashboard filters, ordering, edits, disable all and Escape");
+
+            tray_click(&panel, true);
+            click(&panel, ".toggle[aria-label=\"Local API\"]");
+            wait(
+                &panel,
+                "document.querySelector('#count').textContent==='1개 켜짐'",
+            );
+            click(&panel, ".toggle[aria-label=VIP]");
+            wait(
+                &panel,
+                "document.querySelector('#count').textContent==='2개 켜짐'",
+            );
+            assert!(dir.join("session/vip-192.0.2.1.pending").is_file());
+            // Exercise the real Quit command; the parent checks cleanup before restart.
+            panel
+                .eval("document.querySelector('#quit').click()")
+                .unwrap();
+            thread::sleep(Duration::from_secs(10));
+            panic!("menu quit timed out");
         }));
         handle.exit(if result.is_ok() { 0 } else { 1 });
     });
@@ -314,7 +363,9 @@ fn tray_click(panel: &WebviewWindow, open: bool) {
     while panel.is_visible().unwrap() != open || (open && !panel.is_focused().unwrap()) {
         assert!(
             start.elapsed() < Duration::from_secs(3),
-            "tray click: expected open={open}"
+            "tray click: expected open={open}, visible={}, focused={}",
+            panel.is_visible().unwrap(),
+            panel.is_focused().unwrap()
         );
         thread::sleep(Duration::from_millis(50));
     }

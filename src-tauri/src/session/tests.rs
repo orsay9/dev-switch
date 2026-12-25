@@ -312,7 +312,11 @@ fn mac_new_zsh() {
         .join("target/debug/bundle/macos/DevSwitch.app/Contents/MacOS/devswitch");
     // 테스트 러너 대신 실제 배포 바이너리를 임시 홈에서 실행한다.
     fs::copy(app, dir.join("zsh-bridge")).unwrap();
-    fs::write(home.join(".zshrc"), include_bytes!("startup.zsh")).unwrap();
+    fs::write(
+        home.join(".zshrc"),
+        zsh::test_block(&fs::read(dir.join("zsh-bridge")).unwrap()),
+    )
+    .unwrap();
     let tag = String::from_utf8(Command::new("/usr/bin/uuidgen").output().unwrap().stdout)
         .unwrap()
         .trim()
@@ -621,4 +625,86 @@ fn proxy_forwards_and_restores_with_fake_alias() {
     s.switch("vip", true).unwrap();
     s.stop_proxies().unwrap();
     assert!(!marker.exists());
+}
+
+#[test]
+fn session_directory_is_private_and_rejects_links_and_duplicate_instances() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session");
+    fs::create_dir(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let alias = root.path().join("alias");
+    symlink(&path, &alias).unwrap();
+    assert!(Session::open(alias, Fake::default()).is_err());
+    assert!(!path.join("config.json").exists());
+    let session = Session::open(path.clone(), Fake::default()).unwrap();
+    for item in [&path, &path.join("config.json")] {
+        assert_eq!(fs::metadata(item).unwrap().permissions().mode() & 0o077, 0);
+    }
+    assert!(Session::open(path.clone(), Fake::default()).is_err());
+    drop(session);
+    assert!(Session::open(path, Fake::default()).is_ok());
+}
+
+#[test]
+fn sensitive_drafts_do_not_reach_files_errors_or_environment() {
+    let (dir, mut s) = fixture();
+    let path = dir.path().join("config.json");
+    let original = fs::read(&path).unwrap();
+    for (key, value) in [
+        ("apiKey", "placeholder"),
+        ("DB_PWD", "placeholder"),
+        ("AWS_ACCESS_KEY_ID", "placeholder"),
+        ("HEADER", "Bearer placeholder"),
+        ("URL", "https://user:placeholder@example.test"),
+        ("CERT", "-----BEGIN PRIVATE KEY-----"),
+    ] {
+        let error = s
+            .edit("".into(), Some(set("bad", &[(key, value)])))
+            .unwrap_err();
+        assert!(!error.contains(value) && !error.contains(key));
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+    s.edit(
+        "".into(),
+        Some(set("url", &[("API_URL", "https://example.test:8443")])),
+    )
+    .unwrap();
+    assert!(s.env.values.borrow().is_empty());
+}
+
+#[test]
+fn substituted_state_files_are_not_followed_or_overwritten() {
+    use std::os::unix::fs::symlink;
+    let (dir, mut s) = fixture();
+    let path = dir.path().join("config.json");
+    let other = dir.path().join("other");
+    fs::rename(&path, &other).unwrap();
+    symlink(&other, &path).unwrap();
+    assert!(s.switch("dev", true).is_err());
+    assert!(s.edit("dev".into(), None).is_err());
+    assert!(s.env.values.borrow().is_empty());
+    drop(s);
+    assert!(Session::open(dir.path().into(), Fake::default()).is_err());
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(&other, &path).unwrap();
+    assert!(Session::open(dir.path().into(), Fake::default()).is_err());
+}
+
+#[test]
+fn modified_recovery_is_preserved_and_missing_config_not_recreated() {
+    let (dir, mut s) = fixture();
+    s.switch("dev", true).unwrap();
+    let path = dir.path().join("recovery.json");
+    fs::write(&path, "{}").unwrap();
+    assert!(s.switch("dev", false).is_err());
+    assert!(s.forget("dev").is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"{}");
+    assert_eq!(s.env.read("A").unwrap().as_deref(), Some("dev"));
+    drop(s);
+    let config = dir.path().join("config.json");
+    fs::remove_file(&config).unwrap();
+    assert!(Session::open(dir.path().into(), Fake::default()).is_err());
+    assert!(!config.exists());
 }

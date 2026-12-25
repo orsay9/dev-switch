@@ -33,7 +33,7 @@ const meta = '<div class="nav-meta"><span>세트</span><span id="count"></span><
 root.innerHTML = manager
   ? "<aside>" +
     heading +
-    '<button id="home">대시보드</button>' + meta + '<nav></nav><button id="add">＋ 새 세트</button><button id="zsh" hidden></button><p id="zsh-error" class="warning" hidden></p></aside><section><article></article><output></output></section>'
+    '<button id="home">대시보드</button>' + meta + '<nav></nav><button id="add">＋ 새 세트</button><button id="zsh" hidden></button><button id="upgrade-zsh" hidden>zsh 무결성 검사 켜기…</button><p id="zsh-error" class="warning" hidden></p></aside><section><article></article><output></output></section>'
   : heading + meta +
     '<nav></nav><output></output><footer><button id="manage">설정 관리</button><button id="off">모두 끄기</button><button id="quit">종료</button></footer>';
 
@@ -48,6 +48,7 @@ let generation = 0;
 let editorKey = "";
 let dirty = false;
 let linked = false;
+let legacyLink = false;
 let linkError = "";
 let ordering = false;
 let filter: "all" | "active" | "issues" = "all";
@@ -103,6 +104,7 @@ function render() {
     const link = document.querySelector<HTMLButtonElement>("#zsh")!;
     link.hidden = false;
     link.disabled = !!linkError;
+    document.querySelector<HTMLButtonElement>("#upgrade-zsh")!.hidden = !legacyLink;
     link.textContent = linked ? "새 zsh 탭 연동 해제…" : "새 zsh 탭 연동…";
     const issue = document.querySelector<HTMLElement>("#zsh-error")!;
     issue.hidden = !linkError;
@@ -148,12 +150,13 @@ async function refresh() {
   try {
     const fresh = await invoke<{
       rows: Row[];
-      zsh?: boolean;
+      zsh?: "off" | "legacy" | "verified";
       zshError?: string;
     }>("snapshot");
     if (seq !== generation) return;
     rows = fresh.rows;
-    linked = !!fresh.zsh;
+    legacyLink = fresh.zsh === "legacy";
+    linked = legacyLink || fresh.zsh === "verified";
     linkError = fresh.zshError ?? "";
     if (selected && !rows.some((r) => r.id === selected)) selected = undefined;
     render();
@@ -358,7 +361,17 @@ function renderDashboard() {
       empty.append(element("p", "오른쪽 위 ‘새 세트’에서 시작하세요."));
     list.append(empty);
   }
-  article.replaceChildren(title, stats, heading, list);
+  const cleanup = element("details", "", "cleanup");
+  cleanup.open = !!article.querySelector("details.cleanup[open]");
+  cleanup.append(element("summary", "앱 제거 전 확인 사항"));
+  const steps = element("ol");
+  for (const step of [
+    "모두 끄기 후 ‘확인 필요’가 남으면 먼저 복원하세요. 앱 종료만으로는 Hosts와 환경변수가 해제되지 않습니다.",
+    "새 zsh 탭 연동을 해제하고, 삭제할 Keychain 항목은 각 세트에서 등록 해제하세요.",
+    "메뉴 막대에서 종료한 뒤 앱을 삭제하세요. 설정도 지우려면 Finder에서 ⇧⌘G로 아래 폴더를 열고 내용을 확인한 뒤 휴지통으로 옮기세요.",
+  ]) steps.append(element("li", step));
+  cleanup.append(steps, element("code", "~/Library/Application Support/app.devswitch.demo/"));
+  article.replaceChildren(title, stats, heading, list, cleanup);
 }
 
 function renderEditor() {
@@ -622,6 +635,13 @@ if (manager) {
   const home = document.querySelector("#home")!;
   home.prepend(icon("home"));
   home.addEventListener("click", () => select(undefined));
+  document.querySelector("#upgrade-zsh")!.addEventListener("click", () =>
+    confirmAction(
+      "기존 연동 파일을 확인한 뒤 ~/.zshrc의 DevSwitch 구간만 갱신합니다. 새 탭에서는 실행 파일의 지문이 일치할 때만 연동합니다.",
+      "검사 켜기",
+      () => change({ action: "zsh", target: true }, "새 탭부터 무결성을 검사합니다."),
+    ),
+  );
   document.querySelector("#zsh")!.addEventListener("click", () => {
     const target = !linked;
     confirmAction(

@@ -260,6 +260,44 @@ impl Hosts {
 mod tests {
     use super::*;
     #[test]
+    fn helper_rejects_invalid_bodies_before_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = Hosts::open(dir.path()).unwrap();
+        let original = h.read().unwrap();
+        for body in [
+            "bad ip",
+            "127.0.0.1 bad/host",
+            "# END DEVSWITCH\n# BEGIN DEVSWITCH",
+        ] {
+            let block = format!("\n{BEGIN}{body}\n{END}");
+            assert!(h
+                .write(&original, original.len()..original.len(), &block)
+                .is_err());
+            assert_eq!(h.read().unwrap(), original);
+            assert!(!dir.path().join(".devswitch-backup").exists());
+        }
+    }
+
+    #[test]
+    fn vip_helper_limits_addresses_and_operations() {
+        for invalid in [
+            "add 127.0.0.1",
+            "add 169.254.1.2",
+            "add 192.0.2.256",
+            "add 192.0.2.01",
+            "add 192.0.2.1 extra",
+            "flush",
+        ] {
+            let helper = Helper::alias_helper().unwrap();
+            assert!(helper.request(&format!("{invalid}\n")).is_err());
+        }
+        let helper = Helper::alias_helper().unwrap();
+        assert_eq!(helper.request("check 192.0.2.1\n").unwrap(), b'N');
+        assert_eq!(helper.request("add 192.0.2.1\n").unwrap(), b'Y');
+        assert_eq!(helper.request("del 192.0.2.1\n").unwrap(), b'Y');
+    }
+
+    #[test]
     fn connection_loss_exits_helper_and_requires_new_authorization() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = Hosts::open(dir.path()).unwrap();
