@@ -20,6 +20,12 @@ open src-tauri/target/debug/bundle/macos/DevSwitch.app
 
 개발 모드와 일반 디버그 앱은 **실제 사용자 설정**을 공유한다. 코드 수정 후 실제 시스템에 적용하지 않고 확인하려면 아래의 격리 검사를 사용한다.
 
+## 빌드 산출물 정리
+
+저장소 루트에서 `npm run clean`을 실행한다. Rust 빌드 결과와 로컬 앱 번들·배포 ZIP, Tauri 생성 스키마, 프런트엔드 빌드 결과와 Vite 캐시를 삭제한다. 설치된 의존성과 사용자 설정은 유지한다.
+
+Rust 산출물만 정리하려면 `cargo clean --manifest-path src-tauri/Cargo.toml`을 사용한다.
+
 ## 기본 검사
 
 ```sh
