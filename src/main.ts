@@ -31,7 +31,7 @@ root.className = manager ? "manager" : "panel";
 const heading =
   '<header><i class="brand"></i><b>DevSwitch</b></header>';
 const meta = '<div class="nav-meta"><span>세트</span><span id="count"></span></div>' +
-  '<p id="hosts-error" class="warning" role="alert" hidden></p>';
+  '<p id="hosts-error" class="warning" role="alert" hidden></p><p id="proxy-error" class="warning" role="alert" hidden></p>';
 root.innerHTML = manager
   ? "<aside>" +
     heading +
@@ -45,7 +45,7 @@ const output = document.querySelector("output")!;
 const article = document.querySelector("article");
 const kinds = { hosts: "Hosts", environment: "Environment", proxy: "Proxy" };
 let rows: Row[] = [];
-let hostsError: string | null = null;
+let warnings: string[] = [];
 let selected: string | undefined;
 let busy = false;
 let generation = 0;
@@ -155,12 +155,17 @@ async function refresh() {
     const fresh = await invoke<{
       rows: Row[];
       hostsError: string | null;
+      proxyError: string | null;
       zsh?: "off" | "legacy" | "verified";
       zshError?: string;
     }>("snapshot");
     if (seq !== generation) return;
     rows = fresh.rows;
-    hostsError = fresh.hostsError;
+    const {hostsError, proxyError} = fresh;
+    warnings = [hostsError, proxyError].filter((s): s is string => !!s);
+    const proxyWarning = document.querySelector<HTMLElement>("#proxy-error")!;
+    proxyWarning.textContent = proxyError;
+    proxyWarning.hidden = !proxyError;
     hostsWarning.textContent = hostsError;
     hostsWarning.hidden = !hostsError;
     legacyLink = fresh.zsh === "legacy";
@@ -327,15 +332,15 @@ function renderDashboard() {
       article.querySelector<HTMLButtonElement>("button[aria-pressed=true]")?.focus();
     }, key);
     stat.setAttribute("aria-pressed", String(filter === key));
-    const count = groups[key].length + (key === "issues" && hostsError ? 1 : 0);
+    const count = groups[key].length + (key === "issues" ? warnings.length : 0);
     stat.append(element("span", name), element("strong", String(count)));
     stats.append(stat);
   }
   const list = element("div", "", "set-list");
   const heading = element("div", "", "list-heading");
   heading.append(element("h2", { all: "모든 세트", active: "켜진 세트", issues: "확인할 항목" }[filter]));
-  if (filter === "issues" && hostsError)
-    list.append(element("p", hostsError, "hosts-issue warning"));
+  if (filter === "issues") for (const warning of warnings)
+    list.append(element("p", warning, "hosts-issue warning"));
   const tools = element("div", "", "list-tools");
   heading.append(tools);
   if (filter === "all" && rows.length > 1)
@@ -343,7 +348,7 @@ function renderDashboard() {
       ordering = !ordering;
       renderDashboard();
     }, "reorder"));
-  if (active.length && !ordering)
+  if ((active.length || warnings.length || rows.some(r => r.attention)) && !ordering)
     tools.append(button("모두 끄기", () =>
       confirmAction("켜진 세트를 모두 끌까요? Keychain 등록은 유지됩니다.", "모두 끄기",
         () => change({ action: "disable" }, "모두 껐습니다."))));

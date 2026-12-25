@@ -144,6 +144,27 @@ impl Hosts {
 }
 
 impl Helper {
+    pub(crate) fn finish_requests(&self) {
+        let _ = self.socket.shutdown(std::net::Shutdown::Write);
+    }
+
+    pub(crate) fn exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn delayed_alias(delay: &str) -> Result<Self> {
+        let helper = Self::launch(
+            &include_str!("../proxy/alias.pl").replace("# COMMANDS", delay),
+            "",
+        )?;
+        helper
+            .socket
+            .set_read_timeout(Some(Duration::from_millis(80)))
+            .unwrap();
+        Ok(helper)
+    }
+
     pub(crate) fn alias_helper() -> Result<Self> {
         #[cfg(not(any(test, feature = "smoke")))]
         let (commands, auth) = (include_str!("../proxy/ifconfig.pl"),
