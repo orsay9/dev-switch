@@ -15,11 +15,13 @@ pub(super) use install::test_block;
 pub use install::{configure, status, LinkState};
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct History {
     session: String,
     keys: BTreeMap<String, Previous>,
 }
 #[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Previous {
     empty: bool,
     fingerprints: BTreeSet<[u8; 32]>,
@@ -269,15 +271,20 @@ mod tests {
             assert!(!home.join("DANGER").exists());
         }
         fs::write(&bridge, b"#!/bin/sh\n/usr/bin/touch DANGER\n").unwrap();
-        let out = Command::new("/bin/zsh")
-            .env_clear()
-            .env("HOME", home)
-            .env("ZDOTDIR", home)
-            .current_dir(home)
-            .args(["-ic", "[[ $DEVSWITCH_USER == mine ]]"])
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        assert!(!home.join("DANGER").exists());
+        for missing in [false, true] {
+            if missing {
+                fs::remove_file(&bridge).unwrap();
+            }
+            let out = Command::new("/bin/zsh")
+                .env_clear()
+                .env("HOME", home)
+                .env("ZDOTDIR", home)
+                .current_dir(home)
+                .args(["-ic", "[[ $DEVSWITCH_USER == mine ]]"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert!(!home.join("DANGER").exists());
+        }
     }
 }

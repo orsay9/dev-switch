@@ -53,6 +53,7 @@ let generation = 0;
 let editorKey = "";
 let dirty = false;
 let linked = false;
+let retryLink = false;
 let legacyLink = false;
 let linkError = "";
 let ordering = false;
@@ -111,10 +112,10 @@ function render() {
     link.hidden = false;
     link.disabled = !!linkError;
     document.querySelector<HTMLButtonElement>("#upgrade-zsh")!.hidden = !legacyLink;
-    link.textContent = linked ? "새 zsh 탭 연동 해제…" : "새 zsh 탭 연동…";
+    link.textContent = retryLink ? (linked ? "zsh 해제 재시도…" : "zsh 설치 재시도…") : linked ? "새 zsh 탭 연동 해제…" : "새 zsh 탭 연동…";
     const issue = document.querySelector<HTMLElement>("#zsh-error")!;
-    issue.hidden = !linkError;
-    issue.textContent = linkError;
+    issue.hidden = !linkError && !retryLink;
+    issue.textContent = linkError || (retryLink ? "중단된 연동 작업이 있습니다. 같은 작업을 다시 시도하세요." : "");
   }
   document.querySelector("#count")!.textContent =
     rows.filter((r) => r.enabled && !r.attention).length + "개 켜짐";
@@ -159,7 +160,7 @@ async function refresh() {
       hostsError: string | null;
       proxyError: string | null;
       journalError: string | null;
-      zsh?: "off" | "legacy" | "verified";
+      zsh?: "off" | "legacy" | "verified" | "installing" | "removing";
       zshError?: string;
     }>("snapshot");
     if (seq !== generation) return;
@@ -175,7 +176,8 @@ async function refresh() {
     hostsWarning.textContent = hostsError;
     hostsWarning.hidden = !hostsError;
     legacyLink = fresh.zsh === "legacy";
-    linked = legacyLink || fresh.zsh === "verified";
+    retryLink = fresh.zsh === "installing" || fresh.zsh === "removing";
+    linked = legacyLink || fresh.zsh === "verified" || fresh.zsh === "removing";
     linkError = fresh.zshError ?? "";
     if (selected && !rows.some((r) => r.id === selected)) selected = undefined;
     render();
