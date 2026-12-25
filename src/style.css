@@ -236,6 +236,16 @@ textarea {
 .pair {
   margin-bottom: 8px;
 }
+.pair textarea {
+  height: auto;
+  min-height: 34px;
+  background: white;
+}
+.pair .reveal-plain {
+  flex: 1;
+  color: var(--green);
+}
+.pair textarea,
 .pair input {
   min-width: 0;
   flex: 1;

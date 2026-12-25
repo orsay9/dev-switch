@@ -38,6 +38,26 @@ async fn snapshot(state: State<'_, Shared>) -> Result<session::Snapshot> {
     .map_err(|_| WORKER_ERROR)?
 }
 
+// 상태 갱신이나 메뉴 막대 조회에는 평문을 보내지 않는다.
+#[tauri::command]
+async fn plain_value(
+    window: tauri::WebviewWindow,
+    state: State<'_, Shared>,
+    id: String,
+    key: String,
+) -> Result<String> {
+    if window.label() != "manager" {
+        return Err("설정 관리에서만 가능합니다.".into());
+    }
+    let guard = Arc::clone(state.inner()).lock_owned().await;
+    tauri::async_runtime::spawn_blocking(move || {
+        let ws = guard.as_ref().map_err(Clone::clone)?;
+        ws.session.plain_value(&id, &key)
+    })
+    .await
+    .map_err(|_| WORKER_ERROR)?
+}
+
 #[derive(serde::Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Change {
@@ -65,7 +85,7 @@ async fn change(
         match request {
             Change::Move { id, to } if manager => s.move_set(&id, &to),
             Change::Switch { id, target } => s.switch(&id, target),
-            Change::Edit { id, draft } => s.edit(id, draft),
+            Change::Edit { id, draft } if manager => s.edit(id, draft),
             Change::Disable => s.disable_all(),
             Change::Zsh { target } if manager => s.configure_zsh(&ws.home, target),
             Change::Forget { id } => s.forget(&id),
@@ -235,6 +255,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            plain_value,
             change,
             secret,
             open_keychain_access,

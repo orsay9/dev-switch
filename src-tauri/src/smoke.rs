@@ -136,7 +136,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             assert!(!dir.join(".zshrc").exists());
             println!("PASS: zsh opt-in and removal (temporary home)");
             click(&editor, ".create");
-            eval(&editor,"document.querySelector('.title input').value='Session';document.querySelector('.pair input').value='DEVSWITCH_TEST';true");
+            eval(&editor,"document.querySelector('.title input').value='Session';document.querySelector('.pair input').value='DB_PASSWORD';document.querySelector('.pair textarea').value='Bearer simulated-only\\nexample';true");
             eval(&editor, "document.querySelector('.title input').dispatchEvent(new Event('input',{bubbles:true}));true");
             click(&editor, "#home");
             click(&editor, "dialog button");
@@ -146,10 +146,15 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             );
             click(&editor, ".primary");
             wait(&editor,"document.querySelectorAll('.pick').length===1 && document.querySelectorAll('.title .toggle').length===1");
+            check_plain_editor(&editor, &panel);
             tray_click(&panel, true);
             wait(&panel, "document.querySelectorAll('.toggle').length===1");
             click(&panel, ".toggle");
-            wait(&editor, "document.querySelector('fieldset').disabled");
+            wait(&editor, "document.querySelector('.pair input').disabled && document.querySelector('.pair button:last-child').disabled && document.querySelector('fieldset > button').disabled");
+            click(&editor, ".plain-visibility");
+            wait(&editor, "document.querySelector('.pair textarea').readOnly && !document.querySelector('.pair textarea').hidden");
+            click(&editor, ".plain-visibility");
+            wait(&editor, "document.querySelector('.pair textarea').hidden");
             let recovery = dir.join("session/recovery.json");
             let original = std::fs::read(&recovery).unwrap();
             std::fs::write(&recovery, "{}").unwrap();
@@ -172,7 +177,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.querySelector('.toggle')?.getAttribute('aria-checked')==='true'",
             );
             click(&panel, "#off");
-            wait(&editor, "!document.querySelector('fieldset').disabled");
+            wait(&editor, "!document.querySelector('.pair input').disabled && !document.querySelector('.pair textarea').readOnly");
             println!("PASS: Mac session, save, toggle, restore (memory)");
             click(&editor, "#add");
             eval(&editor,"document.querySelector('.title input').value='Local API';document.querySelector('select').value='hosts';document.querySelector('select').dispatchEvent(new Event('change'));document.querySelector('textarea').value='127.0.0.1 smoke.test';true");
@@ -288,7 +293,12 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             click(&editor, ".stats .active");
             wait(&editor, "document.querySelectorAll('.set-line').length===1");
             click(&editor, ".open-set");
-            wait(&editor, "document.querySelector('fieldset')?.disabled");
+            wait(&editor, "document.querySelector('.pair input')?.disabled && !document.querySelector('.reveal-plain').disabled");
+            click(&editor, ".reveal-plain");
+            wait(
+                &editor,
+                "document.querySelector('.pair textarea')?.readOnly",
+            );
             click(&editor, "#home");
             assert!(!panel.is_visible().unwrap());
             click(&editor, ".reorder");
@@ -666,4 +676,51 @@ fn check_keychain_draft(dir: &std::path::Path, editor: &WebviewWindow, panel: &W
     click(editor, "nav .keychain .pick");
     wait(editor,"document.querySelector('.title input')?.value==='Vault' && !!document.querySelector('.unregister')");
     println!("PASS: live Keychain updates, draft name and rows, reopen, save and discard");
+}
+
+fn check_plain_editor(editor: &WebviewWindow, panel: &WebviewWindow) {
+    wait(editor,"!!document.querySelector('.reveal-plain') && !document.querySelector('.pair textarea') && document.querySelector('.set-help').textContent.includes('평문')");
+    for window in [editor, panel] {
+        window
+            .eval(
+                r#"(function probe() { window.__TAURI_INTERNALS__.invoke("snapshot").then(({rows})=>{
+            const v=rows[0].data.variables[0];
+            window.noPlainValue=v.key==="DB_PASSWORD" && !("value" in v);
+            window.plainId=rows[0].id;
+        }).catch(e=>{if(e==="SESSION_BUSY")setTimeout(probe,100)}) })()"#,
+            )
+            .unwrap();
+        wait(window, "window.noPlainValue===true");
+    }
+    panel.eval(r#"window.__TAURI_INTERNALS__.invoke("plain_value",{id:window.plainId,key:"DB_PASSWORD"}).catch(e=>window.deniedPlain=String(e).includes("설정 관리"))"#).unwrap();
+    wait(panel, "window.deniedPlain===true");
+    // 값 열람 없이 이름만 바꿔도 원문이 보존되어야 한다.
+    eval(
+        editor,
+        "document.querySelector('.title input').value='Renamed';true",
+    );
+    click(editor, ".primary");
+    wait(
+        panel,
+        "!!document.querySelector('.toggle[aria-label=Renamed]')",
+    );
+    click(editor, ".reveal-plain");
+    wait(
+        editor,
+        r#"document.querySelector('.pair textarea')?.value==='Bearer simulated-only\nexample'"#,
+    );
+    eval(editor,"document.querySelector('.title input').value='Session';document.querySelector('.pair textarea').value='changed placeholder';true");
+    click(editor, ".primary");
+    wait(
+        panel,
+        "!!document.querySelector('.toggle[aria-label=Session]')",
+    );
+    click(editor, ".reveal-plain");
+    wait(
+        editor,
+        "document.querySelector('.pair textarea')?.value==='changed placeholder'",
+    );
+    click(editor, ".pair button");
+    wait(editor, "document.querySelector('.pair textarea').hidden");
+    println!("PASS: plain choice, hidden snapshots, manager-only reveal, rename and value edit");
 }

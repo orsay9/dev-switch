@@ -146,11 +146,23 @@ pub(super) fn prepare(old: Option<&Set>, draft: &mut Option<Set>) -> Result<()> 
     }) = draft
     {
         for v in variables {
-            if let Variable::Keychain { key, secret_ref } = v {
-                if !secret_ref.is_empty() {
-                    return Err("외부 Keychain 참조를 지정할 수 없습니다.".into());
+            match v {
+                Variable::KeepPlain { key } => {
+                    let value = old
+                        .ok_or("기존 세트를 찾을 수 없습니다.")?
+                        .plain_value(key)?;
+                    *v = Variable::Plain {
+                        key: std::mem::take(key),
+                        value: value.to_owned(),
+                    };
                 }
-                *secret_ref = refs.remove(key.as_str()).unwrap_or(EMPTY).into();
+                Variable::Keychain { key, secret_ref } => {
+                    if !secret_ref.is_empty() {
+                        return Err("외부 Keychain 참조를 지정할 수 없습니다.".into());
+                    }
+                    *secret_ref = refs.remove(key.as_str()).unwrap_or(EMPTY).into();
+                }
+                Variable::Plain { .. } => {}
             }
         }
     }
@@ -168,10 +180,10 @@ impl<E: Environment> Session<E> {
         let mut visible = Vec::new();
         for v in variables {
             match v {
-                Variable::Plain { key, value } if sensitive(key, value) => {
+                Variable::Plain { key, .. } => {
                     visible.push(serde_json::json!({"source":"plain","key":key,"redacted":true}));
                 }
-                Variable::Plain { .. } => visible.push(serde_json::json!(v)),
+                Variable::KeepPlain { .. } => return Err("일반 변수 값이 없습니다.".into()),
                 Variable::Keychain { key, secret_ref } => {
                     let mut lookup = None;
                     let state = if secret_ref == EMPTY {

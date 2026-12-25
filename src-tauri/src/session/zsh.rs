@@ -103,7 +103,7 @@ fn changes(
     let keys: BTreeSet<_> = active.keys().chain(history.keys.keys()).collect();
     let mut output = Vec::new();
     for key in keys {
-        if !valid_key(key) {
+        if !valid_key(key) || super::check_variable_name(key).is_err() {
             continue;
         }
         let current = inherited(key);
@@ -112,11 +112,7 @@ fn changes(
             previous.is_some_and(|p| p.fingerprints.contains(&fingerprint(value)))
         });
         let target = if let Some(record) = active.get(key) {
-            if record.session != session
-                || !record.confirmed
-                || super::sensitive(key, &record.written)
-                || record.written.contains('\0')
-            {
+            if record.session != session || !record.confirmed || record.written.contains('\0') {
                 continue;
             }
             if current.is_some() && !stale && !(record.empty && current.as_deref() == Some("")) {
@@ -233,14 +229,23 @@ mod tests {
     }
 
     #[test]
-    fn legacy_credentials_are_not_exported_to_a_new_tab() {
+    fn confirmed_plain_values_reach_new_tabs_but_execution_controls_do_not() {
         let dir = tempfile::tempdir().unwrap();
         let fake = "Bearer simulated-only-42";
-        let journal = serde_json::json!({"set":{"HEADER":{"confirmed":true,"session":"login","empty":false,"written":fake}}});
+        let record =
+            serde_json::json!({"confirmed":true,"session":"login","empty":false,"written":fake});
+        let journal =
+            serde_json::json!({"set":{"API_TOKEN":record,"PATH":record,"DYLD_TEST":record}});
         fs::write(dir.path().join("recovery.json"), journal.to_string()).unwrap();
-        assert!(changes(&Mock("login", Some(fake)), dir.path(), |_| None)
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            changes(&Mock("login", Some(fake)), dir.path(), |_| None).unwrap(),
+            b"set\0API_TOKEN\0Bearer simulated-only-42\0"
+        );
+        assert!(
+            changes(&Mock("login", Some("outside")), dir.path(), |_| None)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

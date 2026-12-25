@@ -1,6 +1,5 @@
 export type Variable =
-  | { source: "plain"; key: string; value: string; redacted?: false }
-  | { source: "plain"; key: string; redacted: true; value?: never }
+  | { source: "plain"; key: string; redacted: true }
   | { source: "keychain"; key: string; account: string | null; state: "empty" | "registered" | "missing" | "unknown" };
 export function locked(row: Row) {
   return !row.data || (row.data.kind === "environment" &&

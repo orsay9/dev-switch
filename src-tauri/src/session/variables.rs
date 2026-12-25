@@ -9,58 +9,6 @@ pub(super) fn read_journal(dir: &std::path::Path) -> Result<Journal> {
     }
 }
 
-pub(super) fn sensitive(key: &str, value: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    let name = upper.replace('_', "");
-    let text = value.trim();
-    let credentials = text.split_once("://").is_some_and(|(_, rest)| {
-        rest.split(['/', '?', '#']).next().is_some_and(|host| {
-            host.split_once('@')
-                .is_some_and(|(user, _)| user.contains(':'))
-        })
-    });
-    [
-        "PRIVATEKEY",
-        "ACCESSKEY",
-        "AUTHORIZATION",
-        "PASSPHRASE",
-        "SIGNINGKEY",
-    ]
-    .iter()
-    .any(|part| name.contains(part))
-        || key.split('_').any(|part| part.eq_ignore_ascii_case("pwd"))
-        || text
-            .get(..7)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
-        || (text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----"))
-        || credentials
-        || [
-            "TOKEN",
-            "SECRET",
-            "PASSWORD",
-            "PASSWD",
-            "API_KEY",
-            "APIKEY",
-            "PRIVATE_KEY",
-            "CREDENTIAL",
-        ]
-        .iter()
-        .any(|s| upper.contains(s))
-}
-pub(super) fn check_plain(set: &Set) -> Result<()> {
-    if let Data::Environment { variables } = &set.data {
-        if variables
-            .iter()
-            .any(|v| matches!(v,crate::config::Variable::Plain{key,value} if sensitive(key,value)))
-        {
-            return Err(
-                "인증 정보로 보이는 항목입니다. 일반 변수 대신 Keychain을 사용하세요.".into(),
-            );
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn check_variable_name(key: &str) -> Result<()> {
     let upper = key.to_ascii_uppercase();
     if matches!(
@@ -99,6 +47,11 @@ pub(super) fn plain_variables(set: &Set) -> Result<BTreeMap<String, String>> {
 }
 
 impl<E: Environment> Session<E> {
+    pub fn plain_value(&self, id: &str, key: &str) -> Result<String> {
+        self.check_config()?;
+        self.find(id)?.plain_value(key).map(str::to_owned)
+    }
+
     pub(super) fn persist(&self) -> Result<()> {
         let write = || -> std::io::Result<()> {
             let tmp = tempfile::NamedTempFile::new_in(&self.path)?;
@@ -118,7 +71,6 @@ impl<E: Environment> Session<E> {
     }
 
     pub(super) fn enable(&mut self, id: &str) -> Result<()> {
-        check_plain(self.find(id)?)?;
         let session = self.env.session()?;
         let vars = plain_variables(self.find(id)?)?;
         if let Some(records) = self.journal.get(id) {
