@@ -22,6 +22,15 @@ struct Record {
 }
 type Journal = BTreeMap<String, BTreeMap<String, Record>>;
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    rows: Vec<serde_json::Value>,
+    hosts_error: Option<String>,
+    zsh: Option<zsh::LinkState>,
+    zsh_error: Option<String>,
+}
+
 pub struct Session<E> {
     config: Config,
     vault: secrets::Vault,
@@ -135,9 +144,6 @@ fn entries(set: &Set) -> Result<BTreeMap<String, String>> {
 }
 
 impl<E: Environment> Session<E> {
-    pub fn zsh_status(&self, home: &std::path::Path) -> Result<zsh::LinkState> {
-        zsh::status(&self.path, home)
-    }
     pub fn configure_zsh(&self, home: &std::path::Path, enable: bool) -> Result<()> {
         if enable {
             self.check_config()?;
@@ -296,12 +302,14 @@ impl<E: Environment> Session<E> {
             if matches!(old.data, Data::Proxy { .. }) {
                 self.proxies.recovered(&self.path, old)?;
             }
-            if (self.proxies.contains(&id)
-                || self.journal.contains_key(&id)
-                || (matches!(old.data, Data::Hosts { .. }) && self.hosts.ids()?.contains(&id)))
-                && draft.as_ref().is_none_or(|s| s.data != old.data)
-            {
-                return Err("먼저 세트를 끄고 복원 상태를 확인하세요.".into());
+            if draft.as_ref().is_none_or(|s| s.data != old.data) {
+                // 실제 구간을 먼저 대조하고 중단된 전환의 양쪽 ID도 보호한다.
+                let protected_host = matches!(old.data, Data::Hosts { .. })
+                    && (self.hosts.status(&self.config)?.contains(&id)
+                        || self.hosts.ids()?.contains(&id));
+                if self.proxies.contains(&id) || self.journal.contains_key(&id) || protected_host {
+                    return Err("먼저 세트를 끄고 복원 상태를 확인하세요.".into());
+                }
             }
             if let Some(new) = draft {
                 if new.id != id {
@@ -329,20 +337,28 @@ impl<E: Environment> Session<E> {
         Ok(())
     }
 
-    pub fn rows(&self) -> Result<Vec<serde_json::Value>> {
+    fn has_hosts_sets(&self) -> bool {
+        self.config
+            .sets
+            .iter()
+            .any(|s| matches!(s.data, Data::Hosts { .. }))
+    }
+
+    pub fn snapshot(&self, home: &std::path::Path) -> Result<Snapshot> {
+        let (zsh, zsh_error) = match zsh::status(&self.path, home) {
+            Ok(state) => (Some(state), None),
+            Err(reason) => (None, Some(reason)),
+        };
         let session = if self.journal.is_empty() {
             None
         } else {
             self.env.session().ok()
         };
         let mut rows = Vec::new();
-        let status = self
-            .config
-            .sets
-            .iter()
-            .any(|s| matches!(s.data, Data::Hosts { .. }))
-            .then(|| self.hosts.status(&self.config));
-        let recorded = self.hosts.ids().unwrap_or_default();
+        let (active_hosts, hosts_error) = match self.hosts.status(&self.config) {
+            Ok(ids) => (ids, None),
+            Err(reason) => (self.hosts.ids().unwrap_or_default(), Some(reason)),
+        };
         for set in &self.config.sets {
             if matches!(set.data, Data::Proxy { .. }) {
                 let enabled = self.proxies.contains(&set.id);
@@ -363,13 +379,10 @@ impl<E: Environment> Session<E> {
                 continue;
             }
             if matches!(set.data, Data::Hosts { .. }) {
-                let (enabled, issue) = match status.as_ref().unwrap() {
-                    Ok(ids) => (ids.contains(&set.id), None),
-                    Err(reason) => (recorded.contains(&set.id), Some(reason)),
-                };
                 rows.push(serde_json::json!({
                     "id":set.id,"name":set.name,"kind":"hosts","data":set.data,
-                    "enabled":enabled,"attention":issue.is_some(),"message":issue.or(self.errors.get(&set.id))
+                    "enabled":active_hosts.contains(&set.id),"attention":hosts_error.is_some(),
+                    "message":hosts_error.as_ref().or(self.errors.get(&set.id))
                 }));
                 continue;
             }
@@ -409,7 +422,13 @@ impl<E: Environment> Session<E> {
                 "enabled":active.is_some(),"attention":!issues.is_empty(),"message":message
             }));
         }
-        Ok(rows)
+        Ok(Snapshot {
+            rows,
+            // 세트가 없으면 경고를 표시할 행도 없다.
+            hosts_error: hosts_error.filter(|_| !self.has_hosts_sets()),
+            zsh,
+            zsh_error,
+        })
     }
 
     pub fn switch(&mut self, id: &str, target: bool) -> Result<()> {
@@ -647,35 +666,37 @@ impl<E: Environment> Session<E> {
         let ids: Vec<_> = self.journal.keys().cloned().collect();
         let mut failed = usize::from(self.stop_proxies().is_err());
         // 여러 Hosts 세트도 한 번의 인증으로 해제한다.
-        if self
-            .config
-            .sets
-            .iter()
-            .any(|s| matches!(s.data, Data::Hosts { .. }))
-            || !self.hosts.ids().is_ok_and(|ids| ids.is_empty())
-        {
+        let mut hosts_error = None;
+        if self.has_hosts_sets() || !self.hosts.ids().is_ok_and(|ids| ids.is_empty()) {
             if let Err(reason) = self
                 .check_config()
                 .and_then(|_| self.hosts.change(&self.config, None))
             {
-                for id in self.hosts.ids().unwrap_or_default() {
+                let recorded = self.hosts.ids().unwrap_or_default();
+                if recorded.is_empty() {
+                    hosts_error = Some(reason.clone());
+                }
+                for id in recorded {
                     self.errors.insert(id, reason.clone());
                     failed += 1;
                 }
-                failed = failed.max(1);
             } else {
                 self.errors.retain(|id, _| self.journal.contains_key(id));
             }
+        } else {
+            // 최초 실행에서는 관리 구간만 확인하고 빈 복원 기록을 만들지 않는다.
+            hosts_error = self.hosts.status(&self.config).err();
         }
         for id in ids {
             if self.switch(&id, false).is_err() {
                 failed += 1;
             }
         }
-        if failed == 0 {
-            Ok(())
-        } else {
-            Err(format!("{failed}개 세트 확인 필요"))
+        match (failed, hosts_error) {
+            (0, None) => Ok(()),
+            (0, Some(reason)) => Err(reason),
+            (n, None) => Err(format!("{n}개 세트 확인 필요")),
+            (n, Some(reason)) => Err(format!("{n}개 세트 확인 필요 · {reason}")),
         }
     }
 }

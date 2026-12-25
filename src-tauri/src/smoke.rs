@@ -101,6 +101,23 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &editor,
                 "!!document.querySelector('.dashboard .empty') && !document.querySelector('.pick')",
             );
+            let file = dir.join("session/mock-hosts");
+            let clean = std::fs::read(&file).unwrap();
+            let orphan = b"# BEGIN DEVSWITCH\n::1 orphan.test\n# END DEVSWITCH\n";
+            std::fs::write(&file, orphan).unwrap();
+            tauri::Emitter::emit(&handle, "changed", ()).unwrap();
+            for window in [&editor, &panel] {
+                wait(window, "document.querySelector('#hosts-error:not([hidden])')?.textContent.includes('소유 기록') && !document.querySelector('.block')");
+            }
+            click(&panel, "#off");
+            wait(&panel, "document.querySelector('output').textContent.includes('변경 실패') && !document.querySelector('#hosts-error').hidden");
+            assert_eq!(std::fs::read(&file).unwrap(), orphan);
+            std::fs::write(&file, clean).unwrap();
+            tauri::Emitter::emit(&handle, "changed", ()).unwrap();
+            for window in [&editor, &panel] {
+                wait(window, "document.querySelector('#hosts-error').hidden");
+            }
+            println!("PASS: both windows warn about an unowned Hosts block without sets");
             click(&editor, ".cleanup summary");
             wait(&editor, "document.querySelector('.cleanup[open] code')?.textContent.includes('Application Support')");
             click(&editor, ".cleanup summary");
@@ -155,10 +172,21 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             wait(&editor, "document.querySelectorAll('.pick').length===2");
             click(&editor, ".title .toggle");
             wait(&editor, "document.querySelector('fieldset').disabled");
-            let file = dir.join("session/mock-hosts");
             assert!(std::fs::read_to_string(&file)
                 .unwrap()
                 .contains("smoke.test"));
+            let record = dir.join("session/hosts-state.json");
+            let saved = dir.join("session/hosts-state.saved");
+            std::fs::rename(&record, &saved).unwrap();
+            tauri::Emitter::emit(&handle, "changed", ()).unwrap();
+            wait(&editor, "document.querySelector('.testing .warning')?.textContent.includes('소유 기록') && document.querySelector('fieldset').disabled && document.querySelector('.actions .danger').disabled && !document.querySelector('.title input').disabled");
+            wait(
+                &panel,
+                "document.querySelector('.summary.hosts .state')?.textContent==='확인 필요'",
+            );
+            std::fs::rename(&saved, &record).unwrap();
+            tauri::Emitter::emit(&handle, "changed", ()).unwrap();
+            wait(&editor, "!!document.querySelector('.title .toggle')");
             click(&panel, "#off");
             wait(&editor, "!document.querySelector('fieldset').disabled");
             assert_eq!(std::fs::read(&file).unwrap(), b"127.0.0.1 localhost");

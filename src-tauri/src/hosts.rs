@@ -208,9 +208,11 @@ impl Hosts {
                 "Hosts 확인 실패 · 권한과 백업을 확인한 뒤 모두 끄기를 재시도하세요.".into(),
             );
         }
-        let (_, names) = owned.render(config)?;
-        check_manual(&bytes[..range.start], &names)?;
-        check_manual(&bytes[range.end..], &names)?;
+        if !owned.ids.is_empty() {
+            let (_, names) = owned.render(config)?;
+            check_manual(&bytes[..range.start], &names)?;
+            check_manual(&bytes[range.end..], &names)?;
+        }
         Ok(owned.ids)
     }
     pub fn change(&self, config: &Config, request: Option<(&str, bool)>) -> Result<()> {
