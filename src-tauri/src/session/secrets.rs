@@ -166,6 +166,9 @@ impl<E: Environment> Session<E> {
         let mut visible = Vec::new();
         for v in variables {
             match v {
+                Variable::Plain { key, value } if sensitive(key, value) => {
+                    visible.push(serde_json::json!({"source":"plain","key":key,"redacted":true}));
+                }
                 Variable::Plain { .. } => visible.push(serde_json::json!(v)),
                 Variable::Keychain { key, secret_ref } => {
                     let mut lookup = None;
