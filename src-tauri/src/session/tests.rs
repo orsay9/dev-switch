@@ -396,6 +396,52 @@ fn mac_new_zsh() {
 }
 
 #[test]
+fn hosts_manual_conflict_does_not_lock_unrelated_sets() {
+    let (dir, mut s) = fixture();
+    let host = |id: &str, addr: &str| Set {
+        id: id.into(),
+        name: id.into(),
+        data: Data::Hosts {
+            content: format!("{addr} {id}.example.test"),
+        },
+    };
+    for id in ["a", "b", "c"] {
+        s.edit("".into(), Some(host(id, "127.0.0.1"))).unwrap();
+    }
+    s.switch("a", true).unwrap();
+    s.switch("c", true).unwrap();
+    let file = dir.path().join("mock-hosts");
+    let original = fs::read_to_string(&file).unwrap();
+    let external = format!("::1 alias A.example.TEST.\n{original}");
+    fs::write(&file, &external).unwrap();
+    let record = dir.path().join("hosts-state.json");
+    let saved = fs::read(&record).unwrap();
+
+    assert!(s.edit("a".into(), None).is_err());
+    s.edit("b".into(), Some(host("b", "127.0.0.2"))).unwrap();
+    let rows = s.rows().unwrap();
+    assert_eq!(rows[1]["attention"], true);
+    assert!(rows[1]["message"]
+        .as_str()
+        .unwrap()
+        .contains("a.example.test"));
+    assert_eq!(rows[1]["editLocked"], true);
+    assert_eq!(rows[2]["attention"], false);
+    assert_eq!(rows[2]["editLocked"], false);
+    assert_eq!(rows[3]["attention"], false);
+    assert_eq!(rows[3]["editLocked"], true);
+    s.edit("b".into(), None).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), external);
+    assert_eq!(fs::read(&record).unwrap(), saved);
+    s.switch("a", false).unwrap();
+    s.disable_all().unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "::1 alias A.example.TEST.\n127.0.0.1 localhost"
+    );
+}
+
+#[test]
 fn hosts_missing_record_protects_the_last_set_across_restart() {
     let (dir, mut s) = fixture();
     let mut host = set("host", &[]);
@@ -424,6 +470,7 @@ fn hosts_missing_record_protects_the_last_set_across_restart() {
     let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
     let snapshot = s.snapshot(dir.path()).unwrap();
     assert_eq!(snapshot.rows[1]["attention"], true);
+    assert_eq!(snapshot.rows[1]["editLocked"], true);
     assert!(snapshot.hosts_error.is_none());
     assert!(s.edit("host".into(), None).is_err());
     assert_eq!(fs::read(&config).unwrap(), saved);

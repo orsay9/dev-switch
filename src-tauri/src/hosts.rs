@@ -1,5 +1,5 @@
 // 시스템 파일 전체를 저장하거나 복원하지 않는다. 관리 구간만 소유한다.
-use crate::config::{Config, Data, Result};
+use crate::config::{Config, Data, Result, Set};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -41,6 +41,30 @@ struct State {
     pending: Option<(Owned, String)>,
 }
 
+impl State {
+    fn observed(&self, bytes: &[u8]) -> &Owned {
+        match &self.pending {
+            Some((next, hash)) if digest(bytes) == *hash => next,
+            _ => &self.current,
+        }
+    }
+
+    fn recorded_ids(self) -> BTreeSet<String> {
+        let mut ids = self.current.ids;
+        if let Some((pending, _)) = self.pending {
+            ids.extend(pending.ids);
+        }
+        ids
+    }
+}
+
+pub struct Status {
+    pub active: BTreeSet<String>,
+    // 중단된 전환은 실제로 관찰된 쪽과 관계없이 양쪽 정의를 보존한다.
+    pub protected: BTreeSet<String>,
+    pub conflicts: BTreeMap<String, String>,
+}
+
 pub struct Hosts {
     pub auth: Authorization,
     path: PathBuf,
@@ -50,6 +74,11 @@ pub struct Hosts {
 }
 
 fn marker(line: &[u8]) -> bool {
+    // 일반 매핑은 문자열 변환과 공백 정규화를 건너뛴다.
+    const TAG: &[u8] = b"DEVSWITCH";
+    if !line.windows(TAG.len()).any(|w| w.eq_ignore_ascii_case(TAG)) {
+        return false;
+    }
     let normalized = String::from_utf8_lossy(line)
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -58,8 +87,10 @@ fn marker(line: &[u8]) -> bool {
     normalized.contains("BEGIN DEVSWITCH") || normalized.contains("END DEVSWITCH")
 }
 
+type Owners<'a> = BTreeMap<String, &'a Set>;
+
 impl Owned {
-    fn render(&self, config: &Config) -> Result<(String, BTreeMap<String, String>)> {
+    fn render<'a>(&self, config: &'a Config) -> Result<(String, Owners<'a>)> {
         let mut names = BTreeMap::new();
         let mut block = String::new();
         if self.ids.is_empty() {
@@ -76,10 +107,10 @@ impl Owned {
             };
             for key in set.entries()?.into_keys() {
                 let name = &key[5..];
-                if let Some(other) = names.insert(name.to_owned(), set.name.clone()) {
+                if let Some(other) = names.insert(name.to_owned(), set) {
                     return Err(format!(
-                        "{name} · ‘{other}’와 ‘{}’ 충돌 · 켜진 세트를 먼저 꺼주세요.",
-                        set.name
+                        "{name} · ‘{}’와 ‘{}’ 충돌 · 켜진 세트를 먼저 꺼주세요.",
+                        other.name, set.name
                     ));
                 }
             }
@@ -95,7 +126,7 @@ impl Owned {
         Ok((block, names))
     }
 
-    fn locate(&self, config: &Config, bytes: &[u8]) -> Result<Range<usize>> {
+    fn locate<'a>(&self, config: &'a Config, bytes: &[u8]) -> Result<(Range<usize>, Owners<'a>)> {
         let mut offsets = Vec::new();
         let mut offset = 0;
         for line in bytes.split_inclusive(|b| *b == b'\n') {
@@ -106,12 +137,12 @@ impl Owned {
         }
         if self.ids.is_empty() {
             return if offsets.is_empty() && self == &Self::default() {
-                Ok(offset..offset)
+                Ok((offset..offset, Owners::new()))
             } else {
                 Err(DAMAGED.into())
             };
         }
-        let (block, _) = self.render(config)?;
+        let (block, names) = self.render(config)?;
         let [begin, end] = offsets.as_slice() else {
             return Err(DAMAGED.into());
         };
@@ -124,21 +155,33 @@ impl Owned {
         {
             return Err(DAMAGED.into());
         }
-        Ok(range)
+        Ok((range, names))
     }
 }
 
-fn check_manual(bytes: &[u8], names: &BTreeMap<String, String>) -> Result<()> {
-    for line in bytes.split(|b| *b == b'\n' || *b == b'\r') {
-        let raw = String::from_utf8_lossy(line);
-        for alias in raw.split('#').next().unwrap().split_whitespace().skip(1) {
-            let key = alias.trim_end_matches('.').to_ascii_lowercase();
-            if names.contains_key(&key) {
-                return Err(format!("{key} · 기존 수동 Hosts 항목과 충돌합니다."));
+fn manual_conflicts(
+    bytes: &[u8],
+    range: Range<usize>,
+    names: &Owners<'_>,
+) -> BTreeMap<String, String> {
+    let mut conflicts = BTreeMap::new();
+    if names.is_empty() {
+        return conflicts;
+    }
+    for part in [&bytes[..range.start], &bytes[range.end..]] {
+        for line in part.split(|b| *b == b'\n' || *b == b'\r') {
+            let raw = String::from_utf8_lossy(line);
+            for alias in raw.split('#').next().unwrap().split_whitespace().skip(1) {
+                let key = alias.trim_end_matches('.').to_ascii_lowercase();
+                if let Some(owner) = names.get(&key) {
+                    conflicts
+                        .entry(owner.id.clone())
+                        .or_insert_with(|| format!("{key} · 기존 수동 Hosts 항목과 충돌합니다."));
+                }
             }
         }
     }
-    Ok(())
+    conflicts
 }
 
 impl Hosts {
@@ -183,41 +226,31 @@ impl Hosts {
         }
         fs::read(&self.path).map_err(|_| "Hosts 읽기 실패".into())
     }
-    fn resolve(&self, config: &Config, bytes: &[u8]) -> Result<(Owned, Range<usize>, bool)> {
-        let state = self.load()?;
-        let owned = match state.pending {
-            Some((next, hash)) if digest(bytes) == hash => next,
-            _ => state.current,
-        };
-        let range = owned.locate(config, bytes)?;
-        Ok((owned, range, state.verify))
-    }
     pub fn ids(&self) -> Result<BTreeSet<String>> {
-        let state = self.load()?;
-        let mut ids = state.current.ids;
-        if let Some((pending, _)) = state.pending {
-            ids.extend(pending.ids);
-        }
-        Ok(ids)
+        Ok(self.load()?.recorded_ids())
     }
-    pub fn status(&self, config: &Config) -> Result<BTreeSet<String>> {
+    pub fn status(&self, config: &Config) -> Result<Status> {
         let bytes = self.read()?;
-        let (owned, range, verify) = self.resolve(config, &bytes)?;
-        if verify {
+        let state = self.load()?;
+        let owned = state.observed(&bytes);
+        let (range, names) = owned.locate(config, &bytes)?;
+        if state.verify {
             return Err(
                 "Hosts 확인 실패 · 권한과 백업을 확인한 뒤 모두 끄기를 재시도하세요.".into(),
             );
         }
-        if !owned.ids.is_empty() {
-            let (_, names) = owned.render(config)?;
-            check_manual(&bytes[..range.start], &names)?;
-            check_manual(&bytes[range.end..], &names)?;
-        }
-        Ok(owned.ids)
+        Ok(Status {
+            active: owned.ids.clone(),
+            protected: state.recorded_ids(),
+            conflicts: manual_conflicts(&bytes, range, &names),
+        })
     }
     pub fn change(&self, config: &Config, request: Option<(&str, bool)>) -> Result<()> {
         let before = self.read()?;
-        let (current, mut range, verify) = self.resolve(config, &before)?;
+        let state = self.load()?;
+        let current = state.observed(&before).clone();
+        let verify = state.verify;
+        let (mut range, _) = current.locate(config, &before)?;
         let mut next = current.clone();
         match request {
             Some((id, true)) => {
@@ -241,8 +274,12 @@ impl Hosts {
         if !block.is_empty() {
             next.hash = digest(block.as_bytes());
         }
-        check_manual(&before[..range.start], &names)?;
-        check_manual(&before[range.end..], &names)?;
+        if let Some(reason) = manual_conflicts(&before, range.clone(), &names)
+            .into_values()
+            .next()
+        {
+            return Err(reason);
+        }
         if next == current {
             return self.save(&State {
                 current,

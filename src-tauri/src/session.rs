@@ -303,10 +303,8 @@ impl<E: Environment> Session<E> {
                 self.proxies.recovered(&self.path, old)?;
             }
             if draft.as_ref().is_none_or(|s| s.data != old.data) {
-                // 실제 구간을 먼저 대조하고 중단된 전환의 양쪽 ID도 보호한다.
                 let protected_host = matches!(old.data, Data::Hosts { .. })
-                    && (self.hosts.status(&self.config)?.contains(&id)
-                        || self.hosts.ids()?.contains(&id));
+                    && self.hosts.status(&self.config)?.protected.contains(&id);
                 if self.proxies.contains(&id) || self.journal.contains_key(&id) || protected_host {
                     return Err("먼저 세트를 끄고 복원 상태를 확인하세요.".into());
                 }
@@ -355,10 +353,8 @@ impl<E: Environment> Session<E> {
             self.env.session().ok()
         };
         let mut rows = Vec::new();
-        let (active_hosts, hosts_error) = match self.hosts.status(&self.config) {
-            Ok(ids) => (ids, None),
-            Err(reason) => (self.hosts.ids().unwrap_or_default(), Some(reason)),
-        };
+        let hosts = self.hosts.status(&self.config);
+        let recorded = hosts.is_err().then(|| self.hosts.ids().unwrap_or_default());
         for set in &self.config.sets {
             if matches!(set.data, Data::Proxy { .. }) {
                 let enabled = self.proxies.contains(&set.id);
@@ -379,10 +375,22 @@ impl<E: Environment> Session<E> {
                 continue;
             }
             if matches!(set.data, Data::Hosts { .. }) {
+                let (enabled, edit_locked, issue) = match &hosts {
+                    Ok(status) => (
+                        status.active.contains(&set.id),
+                        status.protected.contains(&set.id),
+                        status.conflicts.get(&set.id),
+                    ),
+                    Err(reason) => (
+                        recorded.as_ref().is_some_and(|ids| ids.contains(&set.id)),
+                        true,
+                        Some(reason),
+                    ),
+                };
                 rows.push(serde_json::json!({
                     "id":set.id,"name":set.name,"kind":"hosts","data":set.data,
-                    "enabled":active_hosts.contains(&set.id),"attention":hosts_error.is_some(),
-                    "message":hosts_error.as_ref().or(self.errors.get(&set.id))
+                    "enabled":enabled,"editLocked":edit_locked,"attention":issue.is_some(),
+                    "message":issue.or(self.errors.get(&set.id))
                 }));
                 continue;
             }
@@ -425,7 +433,7 @@ impl<E: Environment> Session<E> {
         Ok(Snapshot {
             rows,
             // 세트가 없으면 경고를 표시할 행도 없다.
-            hosts_error: hosts_error.filter(|_| !self.has_hosts_sets()),
+            hosts_error: hosts.err().filter(|_| !self.has_hosts_sets()),
             zsh,
             zsh_error,
         })

@@ -21,10 +21,29 @@ fn round_trip() {
         .contains("alias.test"));
     h.change(&c, Some(("b", true))).unwrap();
     h.change(&c, Some(("a", false))).unwrap();
-    assert_eq!(h.status(&c).unwrap(), BTreeSet::from(["b".into()]));
+    assert_eq!(h.status(&c).unwrap().active, BTreeSet::from(["b".into()]));
     h.change(&c, None).unwrap();
     assert_eq!(h.read().unwrap(), original);
     assert!(!dir.path().join(".devswitch-backup/previous").exists());
+}
+
+#[test]
+fn marker_prefilter_preserves_case_whitespace_and_damaged_lines() {
+    for line in [
+        b"# BeGiN\t dEvSwItCh\r\n".as_slice(),
+        "# end\u{2003}Devswitch".as_bytes(),
+        b"\xff# END DEVSWITCH extra",
+        b"# prefixBEGIN DEVSWITCH_suffix",
+    ] {
+        assert!(marker(line));
+    }
+    for line in [
+        b"127.0.0.1 devswitch.test".as_slice(),
+        b"# BEGIN other",
+        b"# END DEV SWITCH",
+    ] {
+        assert!(!marker(line));
+    }
 }
 
 #[test]
@@ -68,7 +87,7 @@ fn preserve_both_sides_after_restart_and_reject_stale_write() {
     let c = config();
     h.change(&c, Some(("b", true))).unwrap();
     let old = h.read().unwrap();
-    let (_, range, _) = h.resolve(&c, &old).unwrap();
+    let (range, _) = h.load().unwrap().observed(&old).locate(&c, &old).unwrap();
     let edited = [b"# front\r\n".as_slice(), &old, b"::1 added.test\n"].concat();
     fs::write(&h.path, &edited).unwrap();
     assert!(h.write(&old, range, "").is_err());
@@ -120,11 +139,14 @@ fn pending_record_recovers_only_after_matching_write() {
         pending: Some((next, digest(&after))),
     })
     .unwrap();
-    assert!(h.resolve(&c, &before).unwrap().0.ids.is_empty());
-    assert!(h.resolve(&c, &after).unwrap().0.ids.contains("b"));
-    assert!(h
-        .resolve(&c, &[after, b"# changed".to_vec()].concat())
-        .is_err());
+    fs::write(&h.path, &before).unwrap();
+    let status = h.status(&c).unwrap();
+    assert!(status.active.is_empty());
+    assert!(status.protected.contains("b"));
+    fs::write(&h.path, &after).unwrap();
+    assert!(h.status(&c).unwrap().active.contains("b"));
+    fs::write(&h.path, [after, b"# changed".to_vec()].concat()).unwrap();
+    assert!(h.status(&c).is_err());
 }
 
 #[test]
@@ -174,7 +196,7 @@ fn unverified_write_is_not_reported_as_success() {
     h.save(&state).unwrap();
     assert!(h.status(&c).is_err());
     h.change(&c, None).unwrap();
-    assert!(h.status(&c).unwrap().is_empty());
+    assert!(h.status(&c).unwrap().active.is_empty());
 }
 
 #[test]
@@ -204,7 +226,7 @@ fn authorization_scope_is_app_not_switch_or_window() {
     let mut restarted = Hosts::open(dir.path()).unwrap();
     restarted.cancel = true;
     assert!(restarted.change(&c, None).unwrap_err().contains("취소"));
-    assert!(restarted.status(&c).unwrap().contains("a"));
+    assert!(restarted.status(&c).unwrap().active.contains("a"));
     restarted.cancel = false;
     restarted.change(&c, None).unwrap();
 }
