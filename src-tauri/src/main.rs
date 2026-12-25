@@ -14,22 +14,30 @@ use config::{Result, Set};
 use environment::Launchctl as Backend;
 #[cfg(feature = "smoke")]
 use smoke::Memory as Backend;
-use std::sync::Mutex;
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tokio::sync::Mutex;
 
 struct Workspace {
     home: std::path::PathBuf,
     session: session::Session<Backend>,
 }
-type Shared = Mutex<Result<Workspace>>;
+type Shared = Arc<Mutex<Result<Workspace>>>;
+const WORKER_ERROR: &str = "작업 중 오류가 발생했습니다. 앱을 다시 시작하세요.";
+const BUSY: &str = "다른 작업이 진행 중입니다. 다시 시도하세요.";
 
 #[tauri::command]
 async fn snapshot(state: State<'_, Shared>) -> Result<session::Snapshot> {
-    let guard = state
-        .lock()
-        .map_err(|_| "상태 오류 · 앱을 다시 시작하세요.")?;
-    let ws = guard.as_ref().map_err(Clone::clone)?;
-    ws.session.snapshot(&ws.home)
+    // 오래 걸리는 인증 뒤에 창별 조회를 쌓지 않는다.
+    let guard = Arc::clone(state.inner())
+        .try_lock_owned()
+        .map_err(|_| "SESSION_BUSY")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let ws = guard.as_ref().map_err(Clone::clone)?;
+        ws.session.snapshot(&ws.home)
+    })
+    .await
+    .map_err(|_| WORKER_ERROR)?
 }
 
 #[derive(serde::Deserialize)]
@@ -50,24 +58,24 @@ async fn change(
     state: State<'_, Shared>,
     request: Change,
 ) -> Result<()> {
-    let result = {
-        let mut guard = state
-            .lock()
-            .map_err(|_| "상태 오류 · 앱을 다시 시작하세요.")?;
+    let manager = window.label() == "manager";
+    // 대기는 비동기로 하고, 획득한 잠금은 실제 변경이 끝날 때까지 작업 스레드가 소유한다.
+    let mut guard = Arc::clone(state.inner()).lock_owned().await;
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let ws = guard.as_mut().map_err(|e| e.clone())?;
         let s = &mut ws.session;
         match request {
-            Change::Move { id, to } if window.label() == "manager" => s.move_set(&id, &to),
+            Change::Move { id, to } if manager => s.move_set(&id, &to),
             Change::Switch { id, target } => s.switch(&id, target),
             Change::Edit { id, draft } => s.edit(id, draft),
             Change::Disable => s.disable_all(),
-            Change::Zsh { target } if window.label() == "manager" => {
-                s.configure_zsh(&ws.home, target)
-            }
+            Change::Zsh { target } if manager => s.configure_zsh(&ws.home, target),
             Change::Forget { id } => s.forget(&id),
             _ => Err("설정 관리에서만 가능합니다.".into()),
         }
-    };
+    })
+    .await
+    .map_err(|_| WORKER_ERROR)?;
     let _ = app.emit("changed", ());
     result
 }
@@ -86,9 +94,7 @@ fn secret(
         return Err("설정 관리에서만 가능합니다.".into());
     }
     let result = {
-        let mut guard = state
-            .try_lock()
-            .map_err(|_| "다른 작업이 진행 중입니다. 다시 시도하세요.")?;
+        let mut guard = state.try_lock().map_err(|_| BUSY)?;
         let ws = guard.as_mut().map_err(|e| e.clone())?;
         ws.session.secret(&id, &key, op)
     };
@@ -111,22 +117,26 @@ async fn open_keychain_access(
     // Only launch the system app. Never pass an item, search term or user-supplied path.
     #[cfg(not(feature = "smoke"))]
     {
-        let paths = [
-            "/System/Library/CoreServices/Applications/Keychain Access.app",
-            "/System/Applications/Utilities/Keychain Access.app",
-        ];
-        let opened = paths
-            .iter()
-            .find(|path| std::path::Path::new(path).is_dir())
-            .is_some_and(|path| {
-                std::process::Command::new("/usr/bin/open")
-                    .arg(path)
-                    .status()
-                    .is_ok_and(|status| status.success())
-            });
-        if !opened {
-            return Err("Spotlight에서 ‘키체인 접근’을 검색해 직접 열어주세요.".into());
-        }
+        tauri::async_runtime::spawn_blocking(|| {
+            let paths = [
+                "/System/Library/CoreServices/Applications/Keychain Access.app",
+                "/System/Applications/Utilities/Keychain Access.app",
+            ];
+            let opened = paths
+                .iter()
+                .find(|path| std::path::Path::new(path).is_dir())
+                .is_some_and(|path| {
+                    std::process::Command::new("/usr/bin/open")
+                        .arg(path)
+                        .status()
+                        .is_ok_and(|status| status.success())
+                });
+            opened
+                .then_some(())
+                .ok_or("Spotlight에서 ‘키체인 접근’을 검색해 직접 열어주세요.")
+        })
+        .await
+        .map_err(|_| WORKER_ERROR)??;
     }
     Ok(())
 }
@@ -157,15 +167,20 @@ fn hide_panel(app: AppHandle) {
 }
 
 #[tauri::command]
-fn quit(app: AppHandle, state: State<'_, Shared>) -> Result<()> {
-    {
-        let mut guard = state.lock().map_err(|_| "상태 오류")?;
+async fn quit(app: AppHandle, state: State<'_, Shared>) -> Result<()> {
+    let mut guard = Arc::clone(state.inner())
+        .try_lock_owned()
+        .map_err(|_| BUSY)?;
+    tauri::async_runtime::spawn_blocking(move || {
         if let Ok(ws) = guard.as_mut() {
             ws.session.stop_proxies()?;
         }
-    }
-    app.exit(0);
-    Ok(())
+        *guard = Err("종료 중입니다.".into());
+        app.exit(0);
+        Ok(())
+    })
+    .await
+    .map_err(|_| WORKER_ERROR)?
 }
 
 fn main() {
@@ -198,7 +213,7 @@ fn main() {
             let home = path.parent().unwrap().to_owned();
             let workspace = session::Session::open(path, Backend::default())
                 .map(|session| Workspace { session, home });
-            app.manage(Mutex::new(workspace));
+            app.manage(Arc::new(Mutex::new(workspace)));
             tray::install(app)?;
             Ok(())
         })

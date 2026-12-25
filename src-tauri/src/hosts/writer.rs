@@ -270,6 +270,8 @@ impl Hosts {
     }
 
     fn exchange(&self, request: &str, payload: &mut [u8]) -> Result<()> {
+        #[cfg(feature = "smoke")]
+        crate::smoke::mock_authorization(self.path.parent().unwrap())?;
         let mut slot = self.auth.0.lock().map_err(|_| DISCONNECTED)?;
         // 쓰기 전만 재연결한다. 결과가 불명확한 변경을 자동 재전송하지 않는다.
         if let Some(helper) = slot.as_mut() {

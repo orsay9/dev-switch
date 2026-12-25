@@ -152,7 +152,9 @@ function render() {
   if (manager && selected === undefined) renderDashboard();
   else if (manager) renderEditor();
 }
+let retryRefresh: number | undefined;
 async function refresh() {
+  window.clearTimeout(retryRefresh);
   const seq = ++generation;
   try {
     const fresh = await invoke<{
@@ -182,6 +184,11 @@ async function refresh() {
     if (selected && !rows.some((r) => r.id === selected)) selected = undefined;
     render();
   } catch (e) {
+    if (seq !== generation) return;
+    if (e === "SESSION_BUSY") {
+      retryRefresh = window.setTimeout(refresh, 250);
+      return;
+    }
     if (article && !article.children.length) {
       article.append(element("h2", "설정을 불러오지 못했습니다"), button("다시 시도", refresh));
     }
