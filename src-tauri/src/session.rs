@@ -26,6 +26,7 @@ type Journal = BTreeMap<String, BTreeMap<String, Record>>;
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     rows: Vec<serde_json::Value>,
+    journal_error: Option<String>,
     hosts_error: Option<String>,
     proxy_error: Option<String>,
     zsh: Option<zsh::LinkState>,
@@ -53,38 +54,49 @@ fn read_journal(dir: &std::path::Path) -> Result<Journal> {
     }
 }
 
-// Apply new heuristics to saves and ON, not to reading or restoring old sets.
-fn check_plain(set: &Set) -> Result<()> {
-    let Data::Environment { variables } = &set.data else {
-        return Ok(());
-    };
-    for variable in variables {
-        let crate::config::Variable::Plain { key, value } = variable else {
-            continue;
-        };
-        let name = key.to_ascii_uppercase().replace('_', "");
-        let text = value.trim();
-        let credentials = text.split_once("://").is_some_and(|(_, rest)| {
-            rest.split(['/', '?', '#']).next().is_some_and(|host| {
-                host.split_once('@')
-                    .is_some_and(|(user, _)| user.contains(':'))
-            })
-        });
-        if [
-            "PRIVATEKEY",
-            "ACCESSKEY",
-            "AUTHORIZATION",
-            "PASSPHRASE",
-            "SIGNINGKEY",
+fn sensitive(key: &str, value: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    let name = upper.replace('_', "");
+    let text = value.trim();
+    let credentials = text.split_once("://").is_some_and(|(_, rest)| {
+        rest.split(['/', '?', '#']).next().is_some_and(|host| {
+            host.split_once('@')
+                .is_some_and(|(user, _)| user.contains(':'))
+        })
+    });
+    [
+        "PRIVATEKEY",
+        "ACCESSKEY",
+        "AUTHORIZATION",
+        "PASSPHRASE",
+        "SIGNINGKEY",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
+        || key.split('_').any(|part| part.eq_ignore_ascii_case("pwd"))
+        || text
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+        || (text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----"))
+        || credentials
+        || [
+            "TOKEN",
+            "SECRET",
+            "PASSWORD",
+            "PASSWD",
+            "API_KEY",
+            "APIKEY",
+            "PRIVATE_KEY",
+            "CREDENTIAL",
         ]
         .iter()
-        .any(|part| name.contains(part))
-            || key.split('_').any(|part| part.eq_ignore_ascii_case("pwd"))
-            || text
-                .get(..7)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
-            || (text.contains("-----BEGIN ") && text.contains("PRIVATE KEY-----"))
-            || credentials
+        .any(|s| upper.contains(s))
+}
+fn check_plain(set: &Set) -> Result<()> {
+    if let Data::Environment { variables } = &set.data {
+        if variables
+            .iter()
+            .any(|v| matches!(v,crate::config::Variable::Plain{key,value} if sensitive(key,value)))
         {
             return Err(
                 "인증 정보로 보이는 항목입니다. 일반 변수 대신 Keychain을 사용하세요.".into(),
@@ -102,23 +114,6 @@ fn entries(set: &Set) -> Result<BTreeMap<String, String>> {
     for (label, value) in set.entries()? {
         let key = label.strip_prefix("env:").ok_or("환경변수만 지원합니다.")?;
         let upper = key.to_ascii_uppercase();
-        if [
-            "TOKEN",
-            "SECRET",
-            "PASSWORD",
-            "PASSWD",
-            "API_KEY",
-            "APIKEY",
-            "PRIVATE_KEY",
-            "CREDENTIAL",
-        ]
-        .iter()
-        .any(|s| upper.contains(s))
-        {
-            return Err(
-                "인증 정보는 일반 변수에 등록할 수 없습니다. Keychain을 사용하세요.".into(),
-            );
-        }
         if matches!(
             upper.as_str(),
             "PATH"
@@ -294,6 +289,9 @@ impl<E: Environment> Session<E> {
         } else {
             Some(self.find(&id)?)
         };
+        if old.is_some_and(|set| matches!(set.data, Data::Environment { .. }) && !set.locked()) {
+            self.check_journal()?;
+        }
         secrets::prepare(old, &mut draft)?;
         if let Some(set) = &draft {
             if matches!(set.data, Data::Environment { .. }) {
@@ -353,6 +351,7 @@ impl<E: Environment> Session<E> {
             Ok(state) => (Some(state), None),
             Err(reason) => (None, Some(reason)),
         };
+        let journal_error = self.check_journal().err();
         let session = if self.journal.is_empty() {
             None
         } else {
@@ -420,7 +419,11 @@ impl<E: Environment> Session<E> {
             }
             let active = self.journal.get(&set.id);
             let mut issues = Vec::new();
-            if let Some(records) = active {
+            if let Some(reason) = journal_error.as_ref().filter(|_| !set.locked()) {
+                issues.push(format!(
+                    "{reason} · recovery.json 원본과 권한을 확인하세요."
+                ));
+            } else if let Some(records) = active {
                 for (key, r) in records {
                     let reason = if session.as_ref() != Some(&r.session) {
                         "세션 불일치"
@@ -439,7 +442,10 @@ impl<E: Environment> Session<E> {
                     issues.push("일부만 적용됨".into());
                 }
             }
-            let message = if set.locked() {
+            if check_plain(set).is_err() {
+                issues.push("숨긴 평문 항목이 있습니다. 적용 중이면 먼저 복원한 뒤 해당 행을 삭제하고 Keychain에 등록하세요.".into());
+            }
+            let message = if set.locked() && issues.is_empty() {
                 Some("Keychain 관리 전용입니다. 일반 변수는 별도 세트에서 전환하세요.".into())
             } else if issues.is_empty() {
                 self.errors.get(&set.id).cloned()
@@ -451,12 +457,20 @@ impl<E: Environment> Session<E> {
             };
             rows.push(serde_json::json!({
                 "id":set.id,"name":set.name,"kind":"environment","data":self.view(set)?,
-                "enabled":active.is_some(),"attention":!issues.is_empty(),"message":message
+                "enabled":active.is_some(),"attention":!issues.is_empty(),"message":message,
+                "editLocked":active.is_some() || (!set.locked() && journal_error.is_some())
             }));
         }
         Ok(Snapshot {
             rows,
             // 세트가 없으면 경고를 표시할 행도 없다.
+            journal_error: journal_error.filter(|_| {
+                !self
+                    .config
+                    .sets
+                    .iter()
+                    .any(|s| matches!(s.data, Data::Environment { .. }) && !s.locked())
+            }),
             hosts_error: hosts.err().filter(|_| !self.has_hosts_sets()),
             proxy_error: pending.err().or_else(|| {
                 (!orphan.is_empty()).then(|| {
@@ -716,7 +730,7 @@ impl<E: Environment> Session<E> {
                 .is_ok_and(|ips| ips.is_empty());
         let mut failed = 0;
         // 여러 Hosts 세트도 한 번의 인증으로 해제한다.
-        let mut hosts_error = None;
+        let mut global_errors = Vec::new();
         if self.has_hosts_sets() || self.hosts.needs_recovery().unwrap_or(true) {
             if let Err(reason) = self
                 .check_config()
@@ -724,7 +738,7 @@ impl<E: Environment> Session<E> {
             {
                 let recorded = self.hosts.ids().unwrap_or_default();
                 if recorded.is_empty() {
-                    hosts_error = Some(reason.clone());
+                    global_errors.push(reason.clone());
                 }
                 for id in recorded {
                     self.errors.insert(id, reason.clone());
@@ -735,7 +749,7 @@ impl<E: Environment> Session<E> {
             }
         } else {
             // 최초 실행에서는 관리 구간만 확인하고 빈 복원 기록을 만들지 않는다.
-            hosts_error = self.hosts.status(&self.config).err();
+            global_errors.extend(self.hosts.status(&self.config).err());
         }
         for id in ids {
             if self.switch(&id, false).is_err() {
@@ -743,15 +757,18 @@ impl<E: Environment> Session<E> {
             }
         }
         if proxy_failed {
-            let reason = "VIP 회수 미확인 · 주소와 복구 기록을 확인하세요.";
-            hosts_error =
-                Some(hosts_error.map_or_else(|| reason.into(), |err| format!("{reason} · {err}")));
+            global_errors.push("VIP 회수 미확인 · 주소와 복구 기록을 확인하세요.".into());
         }
-        match (failed, hosts_error) {
-            (0, None) => Ok(()),
-            (0, Some(reason)) => Err(reason),
-            (n, None) => Err(format!("{n}개 세트 확인 필요")),
-            (n, Some(reason)) => Err(format!("{n}개 세트 확인 필요 · {reason}")),
+        if self.check_journal().is_err() {
+            global_errors.push("환경변수 복원 기록을 확인하세요.".into());
+        }
+        if failed > 0 {
+            global_errors.push(format!("{failed}개 세트 확인 필요"));
+        }
+        if global_errors.is_empty() {
+            Ok(())
+        } else {
+            Err(global_errors.join(" · "))
         }
     }
 }

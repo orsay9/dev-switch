@@ -150,6 +150,27 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             wait(&panel, "document.querySelectorAll('.toggle').length===1");
             click(&panel, ".toggle");
             wait(&editor, "document.querySelector('fieldset').disabled");
+            let recovery = dir.join("session/recovery.json");
+            let original = std::fs::read(&recovery).unwrap();
+            std::fs::write(&recovery, "{}").unwrap();
+            tauri::Emitter::emit(&handle, "changed", ()).unwrap();
+            wait(&editor,"document.querySelector('.testing .warning')?.textContent.includes('recovery.json')");
+            wait(
+                &panel,
+                "document.querySelector('.summary.environment .state')?.textContent==='확인 필요'",
+            );
+            click(&panel, "#off");
+            wait(
+                &panel,
+                "document.querySelector('output').textContent.includes('변경 실패')",
+            );
+            assert_eq!(std::fs::read(&recovery).unwrap(), b"{}");
+            std::fs::write(&recovery, original).unwrap();
+            tauri::Emitter::emit(&handle, "changed", ()).unwrap();
+            wait(
+                &panel,
+                "document.querySelector('.toggle')?.getAttribute('aria-checked')==='true'",
+            );
             click(&panel, "#off");
             wait(&editor, "!document.querySelector('fieldset').disabled");
             println!("PASS: Mac session, save, toggle, restore (memory)");

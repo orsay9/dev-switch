@@ -110,7 +110,11 @@ fn changes(
             previous.is_some_and(|p| p.fingerprints.contains(&fingerprint(value)))
         });
         let target = if let Some(record) = active.get(key) {
-            if record.session != session || !record.confirmed || record.written.contains('\0') {
+            if record.session != session
+                || !record.confirmed
+                || super::sensitive(key, &record.written)
+                || record.written.contains('\0')
+            {
                 continue;
             }
             if current.is_some() && !stale && !(record.empty && current.as_deref() == Some("")) {
@@ -224,6 +228,17 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(changes(&off, dir, old).unwrap().is_empty());
+    }
+
+    #[test]
+    fn legacy_credentials_are_not_exported_to_a_new_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = "Bearer simulated-only-42";
+        let journal = serde_json::json!({"set":{"HEADER":{"confirmed":true,"session":"login","empty":false,"written":fake}}});
+        fs::write(dir.path().join("recovery.json"), journal.to_string()).unwrap();
+        assert!(changes(&Mock("login", Some(fake)), dir.path(), |_| None)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

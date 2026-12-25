@@ -883,3 +883,81 @@ fn pending_vip_without_config_is_visible_and_never_authorizes_deletion() {
     s.disable_all().unwrap();
     assert!(!marker.exists());
 }
+
+#[test]
+fn journal_drift_is_visible_until_the_original_returns() {
+    let (dir, mut s) = fixture();
+    s.switch("dev", true).unwrap();
+    let path = dir.path().join("recovery.json");
+    let saved = fs::read(&path).unwrap();
+    for drift in [Some("{}"), None, Some("invalid")] {
+        if let Some(data) = drift {
+            fs::write(&path, data).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        let row = &s.rows().unwrap()[0];
+        assert_eq!(row["attention"], true);
+        assert!(row["message"].as_str().unwrap().contains("복원 기록"));
+        assert!(s.switch("dev", false).is_err());
+        assert!(s.disable_all().is_err());
+        assert_eq!(s.env.read("A").unwrap().as_deref(), Some("dev"));
+        assert_eq!(fs::read_to_string(&path).ok().as_deref(), drift);
+        fs::write(&path, &saved).unwrap();
+        assert_eq!(s.rows().unwrap()[0]["attention"], false);
+    }
+    s.disable_all().unwrap();
+    fs::write(&path, &saved).unwrap();
+    assert!(s.disable_all().is_err());
+    assert!(s.edit("dev".into(), None).is_err());
+}
+
+#[test]
+fn legacy_sensitive_values_are_restore_only_and_absent_from_snapshots() {
+    let (dir, s) = fixture();
+    let env = s.env.clone();
+    let fake = "Bearer simulated-only-42";
+    let mut config = s.config.clone();
+    config
+        .sets
+        .push(set("old", &[("HEADER", fake), ("REGION", "local")]));
+    config.store(&dir.path().join("config.json")).unwrap();
+    drop(s);
+    let mut s = Session::open(dir.path().into(), env.clone()).unwrap();
+    let snapshot = serde_json::to_string(&s.snapshot(dir.path()).unwrap()).unwrap();
+    assert!(!snapshot.contains(fake));
+    let rows = s.rows().unwrap();
+    let vars = &rows[1]["data"]["variables"];
+    assert!(vars[0].get("value").is_none());
+    assert_eq!(vars[0]["redacted"], true);
+    assert_eq!(vars[1]["value"], "local");
+    assert!(!s.switch("old", true).unwrap_err().contains(fake));
+    s.edit("dev".into(), Some(set("dev", &[("NORMAL", "other")])))
+        .unwrap();
+    assert!(fs::read_to_string(dir.path().join("config.json"))
+        .unwrap()
+        .contains(fake));
+    for (key, value) in [("HEADER", fake), ("REGION", "local")] {
+        env.write(key, Some(value)).unwrap();
+        s.journal.entry("old".into()).or_default().insert(
+            key.into(),
+            Record {
+                session: "0".into(),
+                empty: false,
+                confirmed: true,
+                written: value.into(),
+            },
+        );
+    }
+    s.persist().unwrap();
+    drop(s);
+    let mut s = Session::open(dir.path().into(), env).unwrap();
+    assert!(!serde_json::to_string(&s.snapshot(dir.path()).unwrap())
+        .unwrap()
+        .contains(fake));
+    s.disable_all().unwrap();
+    assert!(s.env.values.borrow().is_empty());
+    s.edit("old".into(), Some(set("old", &[("REGION", "local")])))
+        .unwrap();
+    s.switch("old", true).unwrap();
+}

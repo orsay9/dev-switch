@@ -4,7 +4,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./style.css";
 
 type Variable =
-  | { source: "plain"; key: string; value: string }
+  | { source: "plain"; key: string; value: string; redacted?: false }
+  | { source: "plain"; key: string; redacted: true; value?: never }
   | { source: "keychain"; key: string; account: string | null; state: "empty" | "registered" | "missing" | "unknown" };
 function locked(row: Row) {
   return !row.data || (row.data.kind === "environment" &&
@@ -31,7 +32,7 @@ root.className = manager ? "manager" : "panel";
 const heading =
   '<header><i class="brand"></i><b>DevSwitch</b></header>';
 const meta = '<div class="nav-meta"><span>세트</span><span id="count"></span></div>' +
-  '<p id="hosts-error" class="warning" role="alert" hidden></p><p id="proxy-error" class="warning" role="alert" hidden></p>';
+  '<p id="hosts-error" class="warning" role="alert" hidden></p><p id="proxy-error" class="warning" role="alert" hidden></p><p id="journal-error" class="warning" role="alert" hidden></p>';
 root.innerHTML = manager
   ? "<aside>" +
     heading +
@@ -74,6 +75,7 @@ function button(text: string, click: () => void, className = "") {
   return el;
 }
 function status(row: Row) {
+  if (row.attention) return { label: "확인 필요", tone: "warning" };
   if (row.kind === "proxy" && !row.switchable)
     return { label: manager ? "저장 전용" : "저장됨 · 미적용" };
   if (row.data?.kind === "environment") {
@@ -88,7 +90,7 @@ function status(row: Row) {
     }
   }
   if (locked(row)) return { label: "관리 전용" };
-  if (row.attention) return { label: "확인 필요", tone: "warning" };
+
   return row.enabled ? { label: "켜짐", tone: "on" } : { label: "꺼짐" };
 }
 function readOnly(row: Row) {
@@ -123,7 +125,7 @@ function render() {
     const line = manager ? button("", () => select(row.id), "pick") : element("div", "", "line");
     const { label, tone } = status(row);
     line.append(...setIdentity(row));
-    line.title = row.name;
+    line.title = row.attention && row.message ? row.message : row.name;
     if (manager) {
       line.classList.toggle("selected", selected === row.id);
       if (row.enabled && !row.attention) line.append(element("span", "", "active-dot"));
@@ -156,13 +158,17 @@ async function refresh() {
       rows: Row[];
       hostsError: string | null;
       proxyError: string | null;
+      journalError: string | null;
       zsh?: "off" | "legacy" | "verified";
       zshError?: string;
     }>("snapshot");
     if (seq !== generation) return;
     rows = fresh.rows;
-    const {hostsError, proxyError} = fresh;
-    warnings = [hostsError, proxyError].filter((s): s is string => !!s);
+    const {hostsError, proxyError, journalError} = fresh;
+    const journalWarning = document.querySelector<HTMLElement>("#journal-error")!;
+    journalWarning.textContent = journalError;
+    journalWarning.hidden = !journalError;
+    warnings = [hostsError, proxyError, journalError].filter((s): s is string => !!s);
     const proxyWarning = document.querySelector<HTMLElement>("#proxy-error")!;
     proxyWarning.textContent = proxyError;
     proxyWarning.hidden = !proxyError;
@@ -505,11 +511,14 @@ function renderEditor() {
         dirty = true;
       });
       remove.ariaLabel = "변수 삭제";
-      pair.append(
-        input("변수 이름", v?.key ?? ""),
-        input("일반 값", v?.value ?? ""),
-        remove,
-      );
+      const name = input("변수 이름", v?.key ?? "");
+      if (v?.redacted) {
+        pair.classList.add("redacted");
+        name.readOnly = true;
+        pair.append(name, element("span", "민감한 값 숨김", "warning"), remove);
+      } else {
+        pair.append(name, input("일반 값", v?.value ?? ""), remove);
+      }
       vars.append(pair);
     }
     if (row?.data?.kind === "environment") row.data.variables.forEach(addVar);
@@ -577,6 +586,10 @@ function renderEditor() {
             output.textContent = "주소와 포트를 각각 입력하세요. 포트는 1~65535, IPv6는 대괄호 없이 입력하세요.";
             return;
           }
+          if (vars.querySelector(".redacted")) {
+            output.textContent = "숨긴 항목을 삭제한 뒤 저장하세요. 기존 값은 변경하지 않았습니다.";
+            return;
+          }
           const variables = Array.from(
             (kind.value === "keychain" && !row ? keys : vars).querySelectorAll(".pair"),
             (pair) => {
@@ -635,7 +648,7 @@ function renderEditor() {
     testing.append(element("p", row.message, "warning"));
   if (row.attention && row.kind !== "environment" && row.enabled)
     testing.append(button("해제 재시도", () => switchSet(row)));
-  if (row.attention && row.kind === "environment") {
+  if (row.attention && row.kind === "environment" && row.enabled) {
     testing.append(
       button("복원 재시도", () => switchSet(row)),
       button("기록 해제…", () =>
