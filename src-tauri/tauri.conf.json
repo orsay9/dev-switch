@@ -1,6 +1,6 @@
 {
   "productName": "DevSwitch",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "app.devswitch.demo",
   "build": {
     "beforeDevCommand": "npm run dev",
