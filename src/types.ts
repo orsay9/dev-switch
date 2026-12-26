@@ -29,6 +29,7 @@ export type Perform = (run: () => Promise<void>, success: string, after?: () => 
 
 export type Profile = { id: string; name: string; setIds: string[]; color: string | null };
 export type Snapshot = {
+  selectedProfile: string | null;
   profiles: Profile[];
   rows: Row[];
   hostsError: string | null;

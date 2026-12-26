@@ -30,6 +30,7 @@ output.onclick = () => { output.textContent = ""; };
 const article = document.querySelector("article");
 let rows: Row[] = [];
 let profiles: Snapshot["profiles"] = [];
+let selectedProfile: string | null = null;
 let warnings: string[] = [];
 let selected: string | undefined;
 let busy = false;
@@ -53,7 +54,11 @@ function render() {
   document.querySelector("#count")!.textContent =
     rows.filter((r) => r.enabled && !r.attention).length + "개 켜짐";
   nav.replaceChildren();
-  if (!manager && profiles.length) nav.append(profileList(profiles, rows, manager, change));
+  const profileActions = { profiles, change, applyProfile, selectedProfile };
+  if (!manager) {
+    document.querySelector(".nav-meta span")!.textContent = profiles.length ? "전환" : "세트";
+    if (profiles.length) nav.append(profileList(rows, false, profileActions));
+  }
   for (const row of rows) {
     const block = element("div", "", "block");
     const kind = locked(row) ? "keychain" : row.kind;
@@ -86,7 +91,7 @@ function render() {
   if (!article) return;
   if (selected === undefined) {
     resetEditor();
-    renderDashboard(article, rows, warnings, { change, select, switchSet, profiles });
+    renderDashboard(article, rows, warnings, { ...profileActions, select, switchSet });
   } else {
     renderEditor(article, rows.find(r => r.id === selected), {
       change, switchSet, output, perform, render,
@@ -98,13 +103,14 @@ function render() {
   }
 }
 let retryRefresh: number | undefined;
-async function refresh() {
+async function refresh(): Promise<void> {
   window.clearTimeout(retryRefresh);
   const seq = ++generation;
   try {
     const fresh = await invoke<Snapshot>("snapshot");
     if (seq !== generation) return;
     profiles = fresh.profiles;
+    selectedProfile = fresh.selectedProfile;
     rows = fresh.rows.map(row => ({ ...row, profiles: profiles.filter(p => p.setIds.includes(row.id)).map(p => p.name) }));
     pruneSwitches(rows);
     const {hostsError, proxyError, journalError} = fresh;
@@ -126,7 +132,13 @@ async function refresh() {
   } catch (e) {
     if (seq !== generation) return;
     if (e === "SESSION_BUSY") {
-      retryRefresh = window.setTimeout(refresh, 250);
+      // 다른 창이 먼저 조회해도 이전 상태의 클릭 핸들러를 다시 열지 않는다.
+      if (busy) {
+        await new Promise(resolve => window.setTimeout(resolve, 50));
+        if (seq === generation) await refresh();
+      } else {
+        retryRefresh = window.setTimeout(refresh, 250);
+      }
       return;
     }
     if (article && !article.children.length) {
@@ -161,12 +173,21 @@ async function perform(run: () => Promise<void>, success: string, after?: () => 
     if (profileEditor) profileEditor.inert = false;
   }
 }
-type Proposal = { token: string; on: string; off: string[] };
+type Proposal = { token: string; on: string; off: string[]; members: string[] };
 
-function confirmSwitch(plan: Proposal, id: string) {
+async function applyProfile(id: string, token?: string) {
+  const request = token ? { action: "replace", token } : { action: "applyprofile", id };
+  let plan: Proposal | null = null;
+  await perform(async () => {
+    plan = await invoke<Proposal | null>("change", { request });
+  }, "");
+  if (plan) confirmSwitch(plan, id, true);
+}
+
+function confirmSwitch(plan: Proposal, id: string, profile = false) {
   const dialog = element("dialog", "", "replacement");
   dialog.setAttribute("aria-labelledby", "switch-title");
-  const title = element("h2", "세트를 전환할까요?");
+  const title = element("h2", profile ? "‘" + plan.on + "’ 프로필로 전환할까요?" : "세트를 전환할까요?");
   title.id = "switch-title";
   const list = element("ul");
   for (const name of plan.off) list.append(element("li", name));
@@ -175,11 +196,12 @@ function confirmSwitch(plan: Proposal, id: string) {
     button("취소", () => dialog.close()),
     button("전환", () => {
       dialog.close("replace");
+      if (profile) return void applyProfile(id, plan.token);
       void switchRequest({ action: "replace", token: plan.token }, id, true);
     }, "primary"),
   );
   dialog.append(title, element("small", "끄는 세트 · " + plan.off.length + "개"), list,
-    element("small", "켜는 세트"), element("strong", plan.on), actions);
+    element("small", "켜는 세트"), element("strong", profile ? plan.members.join("\n") || "추가로 켤 세트 없음" : plan.on), actions);
   dialog.onclose = () => {
     dialog.remove();
     if (dialog.returnValue !== "replace")
@@ -278,6 +300,11 @@ if (manager) {
 function refreshWhenIdle() {
   if (!busy) void refresh();
 }
+await listen<string | null>("profile-progress", ({ payload }) => {
+  for (const item of document.querySelectorAll<HTMLButtonElement>(".profile-apply")) {
+    item.setAttribute("aria-busy", String(item.dataset.id === payload));
+  }
+});
 await listen("changed", refreshWhenIdle);
 window.addEventListener("focus", refreshWhenIdle);
 await refresh();

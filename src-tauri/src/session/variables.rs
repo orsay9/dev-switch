@@ -263,6 +263,8 @@ impl<E: Environment> Session<E> {
             return Err(e);
         }
         self.errors.remove(id);
+        self.owned.remove(id);
+        self.choice = None;
         Ok(())
     }
 }
