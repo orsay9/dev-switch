@@ -86,7 +86,23 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             check_dock(&editor, true);
             assert!(!panel.is_visible().unwrap() && panel_presented(&panel, false));
             if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "restart" {
-                wait(&editor,"Array.from(document.querySelectorAll('.open-set .name'),n=>n.textContent).join('|')==='Local API|Session|VIP|Vault' && document.querySelector('#count').textContent==='1개 켜짐'");
+                wait(&editor,"Array.from(document.querySelectorAll('.open-set .name'),n=>n.textContent).join('|')==='Local API|Session|VIP|Vault|Copy' && document.querySelector('#count').textContent==='1개 켜짐'");
+                click(&editor, ".set-line:last-child .open-set");
+                wait(
+                    &editor,
+                    "document.querySelectorAll('.pair textarea.masked').length===4",
+                );
+                click(&editor, ".pair:nth-child(3) .plain-visibility");
+                wait(
+                    &editor,
+                    "document.querySelector('.pair:nth-child(3) textarea').value==='  가😀=x#y  '",
+                );
+                click(&editor, ".pair .plain-visibility");
+                wait(
+                    &editor,
+                    "document.querySelector('.pair textarea').value==='changed placeholder'",
+                );
+                println!("PASS: restart retained copied and imported values");
                 wait(&panel, "document.querySelector('.toggle[aria-label=\"Local API\"]')?.getAttribute('aria-checked')==='true' && document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='false'");
                 click(&panel, "#off");
                 wait(
@@ -254,6 +270,9 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             );
             wait(&panel, "document.querySelectorAll('.toggle').length===2 && document.querySelector('.summary.keychain .name')?.textContent==='Vault' && document.querySelector('.summary.keychain .state').textContent==='등록됨' && !document.body.innerText.includes('API_TOKEN') && !document.querySelector('.summary button')");
             check_keychain_draft(&dir, &editor, &panel);
+            click(&editor, ".duplicate");
+            wait(&editor, "document.querySelector('.secret input').value==='API_TOKEN' && !document.querySelector('.secret details,.register,.replace,.unregister,.title .toggle')");
+            click(&editor, ".cancel-copy");
             click(&editor, ".unregister");
             wait(
                     &editor,
@@ -339,6 +358,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.querySelector('#count').textContent==='0개 켜짐'",
             );
             println!("PASS: dashboard filters, ordering, edits, disable all and Escape");
+            check_copy_import(&editor, &panel);
 
             tray_click(&panel, true);
             click(&panel, ".toggle[aria-label=\"Local API\"]");
@@ -724,6 +744,70 @@ fn check_keychain_draft(dir: &std::path::Path, editor: &WebviewWindow, panel: &W
     click(editor, "nav .keychain .pick");
     wait(editor,"document.querySelector('.title input')?.value==='Vault' && !!document.querySelector('.unregister')");
     println!("PASS: live Keychain updates, draft name and rows, reopen, save and discard");
+}
+
+fn check_copy_import(editor: &WebviewWindow, panel: &WebviewWindow) {
+    wait(editor, "document.querySelector('#count').textContent==='0개 켜짐' && document.querySelector('.set-line:nth-child(2) .toggle')?.getAttribute('aria-checked')==='false'");
+    click(editor, ".set-line:nth-child(2) .open-set");
+    wait(
+        editor,
+        "document.querySelector('.title input').value==='Session'",
+    );
+    eval(editor, "document.querySelector('.title input').value='Draft';document.querySelector('.title input').dispatchEvent(new Event('input',{bubbles:true}));true");
+    click(editor, ".duplicate");
+    click(editor, "dialog button");
+    wait(editor, "document.querySelector('.title input').value==='Draft' && !document.querySelector('dialog')");
+    click(editor, ".duplicate");
+    click(editor, "dialog .danger");
+    click(editor, ".cancel-copy");
+    wait(editor, "document.querySelector('.title input').value==='Session' && !document.querySelector('dialog')");
+    click(editor, ".title .toggle");
+    wait(editor, "document.querySelector('.import-env').disabled && document.querySelector('.title .toggle')?.getAttribute('aria-checked')==='true' && document.querySelector('#count').textContent==='1개 켜짐'");
+    click(editor, ".duplicate");
+    wait(editor, "!document.querySelector('.import-env').disabled && !document.querySelector('.title .toggle,.actions .danger')");
+    eval(
+        editor,
+        "document.querySelector('.title input').value='Copy';true",
+    );
+    let paste = || {
+        click(editor, ".import-env");
+        eval(
+            editor,
+            r##"document.querySelector('.dotenv textarea').value="# comment\nEXTRA='  가😀=x#y  '\nEMPTY=";true"##,
+        );
+        click(editor, ".dotenv .primary");
+        wait(editor, "document.querySelectorAll('.dotenv li').length===2 && !document.querySelector('.dotenv textarea') && !document.querySelector('.dotenv').innerText.includes('가😀')");
+    };
+    paste();
+    click(editor, ".dotenv button");
+    wait(editor, "!document.querySelector('dialog') && document.querySelectorAll('.pair').length===2 && document.querySelector('.title input').value==='Copy'");
+    paste();
+    click(editor, ".dotenv .primary");
+    wait(editor, "document.querySelectorAll('.pair textarea.masked').length===4 && !document.querySelector('dialog')");
+    wait(editor, "document.querySelectorAll('.pick').length===4");
+    click(editor, ".import-env");
+    eval(
+        editor,
+        r#"document.querySelector('.dotenv textarea').value='NEW=ok\nEXTRA=simulated-value';true"#,
+    );
+    click(editor, ".dotenv .primary");
+    wait(editor, "document.querySelector('.dotenv .warning').innerText.includes('2행') && !document.querySelector('.dotenv .warning').innerText.includes('simulated-value')");
+    click(editor, ".dotenv button");
+    wait(editor, "!document.querySelector('dialog')");
+    click(editor, "article .primary");
+    wait(editor, "!document.querySelector('main').inert");
+    wait(editor, "document.querySelectorAll('.pick').length===5 && document.querySelector('.selected .name')?.textContent==='Copy' && document.querySelector('#count').textContent==='1개 켜짐'");
+    tray_click(panel, true);
+    wait(panel, "document.querySelector('.toggle[aria-label=Copy]')?.getAttribute('aria-checked')==='false' && document.querySelector('.toggle[aria-label=Session]').getAttribute('aria-checked')==='true'");
+    click(panel, "#off");
+    wait(
+        panel,
+        "document.querySelector('#count').textContent==='0개 켜짐'",
+    );
+    click(panel, "#manage");
+    wait(editor, "document.hasFocus()");
+    click(editor, "#home");
+    println!("PASS: active set copy, dirty draft, masked .env preview, cancel, duplicate key and separate save");
 }
 
 fn check_new_variables(editor: &WebviewWindow) {

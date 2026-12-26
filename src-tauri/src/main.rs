@@ -58,12 +58,25 @@ async fn plain_value(
     .map_err(|_| WORKER_ERROR)?
 }
 
+#[tauri::command]
+async fn preview_dotenv(
+    window: tauri::WebviewWindow,
+    text: String,
+    existing: Vec<String>,
+) -> Result<Vec<session::dotenv::Entry>> {
+    if window.label() != "manager" {
+        return Err("설정 관리에서만 가능합니다.".into());
+    }
+    session::dotenv::parse(&text, &existing)
+}
+
 #[derive(serde::Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Change {
     Move { id: String, to: String },
     Switch { id: String, target: bool },
     Edit { id: String, draft: Option<Set> },
+    Duplicate { source: String, draft: Set },
     Disable,
     Zsh { target: bool },
     Forget { id: String },
@@ -86,6 +99,7 @@ async fn change(
             Change::Move { id, to } if manager => s.move_set(&id, &to),
             Change::Switch { id, target } => s.switch(&id, target),
             Change::Edit { id, draft } if manager => s.edit(id, draft),
+            Change::Duplicate { source, draft } if manager => s.duplicate(&source, draft),
             Change::Disable => s.disable_all(),
             Change::Zsh { target } if manager => s.configure_zsh(&ws.home, target),
             Change::Forget { id } => s.forget(&id),
@@ -256,6 +270,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             snapshot,
             plain_value,
+            preview_dotenv,
             change,
             secret,
             open_keychain_access,

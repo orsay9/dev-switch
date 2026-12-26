@@ -74,6 +74,6 @@ export function addSecret(
         draft.dirty = true;
       }));
   }
-  update(initial);
+  update(id ? initial : undefined);
   return update;
 }
