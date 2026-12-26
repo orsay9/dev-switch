@@ -7,6 +7,7 @@ fn main() {
             .compile("devswitch_keychain");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=Security");
+        println!("cargo:rustc-link-lib=framework=LocalAuthentication");
     }
     tauri_build::build()
 }

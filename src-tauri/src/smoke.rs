@@ -275,6 +275,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &editor,
                 "document.querySelector('output').innerText.includes('DevSwitch를 검색하세요')",
             );
+            check_keychain_auth(&dir, &editor, &panel);
             click(&editor, ".replace");
             wait(
                 &editor,
@@ -747,6 +748,48 @@ fn check_authorization_wait(
     println!("PASS: immediate animated switches, error rollback and stable action bars");
     assert_eq!(std::fs::read(dir.join("mock-hosts")).unwrap(), before);
     println!("PASS: mock auth, 4 TCP round trips {tcp:?}, 32 snapshot replies in two windows {probes:?}, busy quit, cancellation and queued change");
+}
+
+fn check_keychain_auth(dir: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) {
+    let hold = dir.join("hold-auth");
+    let started = dir.join("auth-started");
+    let path = dir.join("session/config.json");
+    let before = std::fs::read(&path).unwrap();
+    wait(
+        editor,
+        "document.querySelector('.set-help').textContent.includes('본인 인증')",
+    );
+    for selector in [".replace", ".unregister"] {
+        std::fs::write(&hold, "").unwrap();
+        click(editor, selector);
+        let start = Instant::now();
+        while !started.is_file() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(20));
+        }
+        editor
+            .eval(
+                r#"window.duplicateBlocked=false;
+            window.__TAURI_INTERNALS__.invoke("secret",{id:"probe",key:"API_TOKEN",op:"remove"})
+                .catch(e=>window.duplicateBlocked=String(e).includes("진행 중"))"#,
+            )
+            .unwrap();
+        panel.eval(r#"window.snapshotBusy=false;
+            window.__TAURI_INTERNALS__.invoke("snapshot").catch(e=>window.snapshotBusy=e==="SESSION_BUSY")"#).unwrap();
+        wait(
+            editor,
+            "window.duplicateBlocked && document.querySelector('main').inert",
+        );
+        wait(panel, "window.snapshotBusy && document.querySelector('.summary.keychain .state').textContent==='등록됨'");
+        assert!(start.elapsed() < Duration::from_secs(4));
+        std::fs::remove_file(&hold).unwrap();
+        wait(editor, "!document.querySelector('main').inert && document.querySelector('output').textContent.includes('취소') && !!document.querySelector('.replace')");
+        assert!(std::fs::read(&path).unwrap() == before);
+        std::fs::remove_file(&started).unwrap();
+    }
+    println!(
+        "PASS: Keychain auth wait, duplicate rejection, responsive windows and cancelled edits"
+    );
 }
 
 fn check_keychain_draft(dir: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) {
