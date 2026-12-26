@@ -9,11 +9,19 @@
 - 초안의 제안을 검증된 macOS 동작으로 간주하지 않는다. 기존 코드와 자료가 다르면 차이, 영향, 권장안을 명시한다. 사용자가 내린 최신 결정을 반영한다.
 - 이미 작업 중인 파일을 덮어쓰지 않는다. 프로젝트 생성 도구가 루트 파일을 교체하려 하면 임시 폴더에서 생성해 필요한 항목만 합친다.
 
+## GitHub 로드맵 관리
+
+- [Roadmap](https://github.com/users/orsay9/projects/5/views/2)에서 버전별 기능과 우선순위를, [Kanban](https://github.com/users/orsay9/projects/5/views/1)에서 하위 이슈까지 포함한 진행 상태를 확인한다. 프로젝트에 접근할 수 없으면 공개 [마일스톤](https://github.com/orsay9/dev-switch/milestones)과 이슈·PR을 대조하고 미확인 상태를 알린다.
+- 버전은 마일스톤, 요구사항과 완료 조건은 이슈, 구현과 검증 근거는 PR에 기록한다. 독립적으로 검증할 수 있는 큰 작업은 하위 이슈로 나누고 선행 작업은 GitHub의 `Blocked by`로 연결한다. 같은 릴리스에 포함할 하위 이슈에도 마일스톤을 지정한다.
+- [Backlog](https://github.com/users/orsay9/projects/5/views/3)의 아이디어는 버전 미정이다. 채택이 결정되면 `backlog` 라벨을 제거하고 마일스톤과 Planned 상태를 지정한다. Ready는 선행 작업과 완료 조건이 확인된 상태다. 사용자가 요청한 범위에서만 작업을 시작한다.
+- 착수 시 In Progress, PR 검토 시 Review, 완료 조건과 병합 결과 확인 후 Done으로 관리한다. 상위 이슈는 하위 작업과 통합 검증까지 확인한다. 배포 여부는 [GitHub Releases](https://github.com/orsay9/dev-switch/releases)에서 확인한다.
+
 ## 릴리스 작업을 이어갈 때
 
-- 작업 버전은 사용자의 요청, 현재 `release/vX.Y.Z` 브랜치 또는 PR의 대상에서 확인하고 `docs/releases/vX.Y.Z.md`를 읽는다. 이슈 번호나 작업 브랜치만 주어지면 [릴리스 문서](docs/releases/)에서 해당 항목을 찾는다. 과거 버전의 계획을 현재 작업으로 간주하지 않는다.
+- 작업 버전은 사용자의 요청, 이슈의 마일스톤, 현재 `release/vX.Y.Z` 브랜치 또는 PR의 대상에서 확인한다. [릴리스 문서](docs/releases/)에서 해당 버전의 작업 순서·호환성·통합 검증 기준을 읽는다. 작업 브랜치만 주어지면 연결된 PR과 이슈를 먼저 찾는다. 과거 버전의 계획을 현재 작업으로 간주하지 않는다.
 - 새 세션에서는 로컬 변경·worktree·브랜치와 GitHub 이슈·PR·병합 기록을 대조한다. 기존 작업을 먼저 찾아 중복 브랜치나 PR을 만들지 않는다. 이슈 본문의 완료 조건과 최신 결정을 기준으로 삼는다.
 - 같은 코드 경로와 회귀 검사를 공유하는 이슈는 한 브랜치와 PR로 묶는다. PR을 열면 각 이슈의 GitHub Development에 연결하고 양쪽에서 확인한다. 이슈 PR의 대상은 해당 릴리스 브랜치이고, 릴리스 PR의 대상은 `main`이다. 요청받은 범위에서만 게시·병합·배포한다.
+- `release/*` 대상 PR은 본문의 `Closes`만으로 이슈가 연결되거나 닫히지 않는다. [Development에서 직접 연결](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)하고, 릴리스 PR을 병합할 때 관련 이슈의 종료 여부를 확인한다.
 - 구현을 중단할 때는 이슈 번호, 브랜치와 커밋, 남은 변경, 검증 결과와 다음 단계를 PR에 남긴다. PR이 없거나 게시 범위 밖이면 해당 worktree의 `.devswitch-handoff/<이슈번호>.md`에 임시로 남긴다. 로컬 메모는 Git에 포함되지 않으며 다른 환경에서는 PR을 기준으로 재개한다.
 
 ## 구현 방향
