@@ -245,6 +245,7 @@ function updateStatus(article: HTMLElement, row: Row, { switchSet, change }: Act
   if (!readOnly(row) && !row.attention) title.append(toggleFor(row, switchSet));
   const testing = article.querySelector(".testing")!;
   testing.replaceChildren();
+  if (row.profiles?.length) testing.append(element("p", "변경이 반영되는 프로필 · " + row.profiles.join(", ") + ". 삭제하려면 먼저 프로필에서 제외하세요."));
   if (row.message && (!locked(row) || row.attention))
     testing.append(element("p", row.message, "warning"));
   if (row.interrupted) {

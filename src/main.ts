@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { locked, type Row, type Snapshot } from "./types";
 import { button, confirmAction, element, icon, pruneSwitches, readOnly, setIdentity, showSwitch, status, toggleFor } from "./dom";
 import { renderDashboard, resetDashboard } from "./dashboard";
+import { profileList } from "./profiles";
 import { hasDraft, renderEditor, resetEditor } from "./editor";
 import "./style.css";
 
@@ -28,6 +29,7 @@ output.title = "클릭해서 닫기";
 output.onclick = () => { output.textContent = ""; };
 const article = document.querySelector("article");
 let rows: Row[] = [];
+let profiles: Snapshot["profiles"] = [];
 let warnings: string[] = [];
 let selected: string | undefined;
 let busy = false;
@@ -51,6 +53,7 @@ function render() {
   document.querySelector("#count")!.textContent =
     rows.filter((r) => r.enabled && !r.attention).length + "개 켜짐";
   nav.replaceChildren();
+  if (!manager && profiles.length) nav.append(profileList(profiles, rows, manager, change));
   for (const row of rows) {
     const block = element("div", "", "block");
     const kind = locked(row) ? "keychain" : row.kind;
@@ -83,7 +86,7 @@ function render() {
   if (!article) return;
   if (selected === undefined) {
     resetEditor();
-    renderDashboard(article, rows, warnings, { change, select, switchSet });
+    renderDashboard(article, rows, warnings, { change, select, switchSet, profiles });
   } else {
     renderEditor(article, rows.find(r => r.id === selected), {
       change, switchSet, output, perform, render,
@@ -101,7 +104,8 @@ async function refresh() {
   try {
     const fresh = await invoke<Snapshot>("snapshot");
     if (seq !== generation) return;
-    rows = fresh.rows;
+    profiles = fresh.profiles;
+    rows = fresh.rows.map(row => ({ ...row, profiles: profiles.filter(p => p.setIds.includes(row.id)).map(p => p.name) }));
     pruneSwitches(rows);
     const {hostsError, proxyError, journalError} = fresh;
     const journalWarning = document.querySelector<HTMLElement>("#journal-error")!;
@@ -138,6 +142,8 @@ async function perform(run: () => Promise<void>, success: string, after?: () => 
   if (busy) return;
   busy = true;
   root.inert = true;
+  const profileEditor = document.querySelector<HTMLDialogElement>(".profile-editor[open]");
+  if (profileEditor) profileEditor.inert = true;
   ++generation;
   window.clearTimeout(retryRefresh);
   output.textContent = "";
@@ -146,11 +152,13 @@ async function perform(run: () => Promise<void>, success: string, after?: () => 
     after?.();
     output.textContent = success;
   } catch (e) {
-    output.textContent = manager ? String(e) : "변경 실패 · 설정 관리에서 확인하세요.";
+    const error = profileEditor?.querySelector(".profile-error") ?? output;
+    error.textContent = manager ? String(e) : "변경 실패 · 설정 관리에서 확인하세요.";
   } finally {
     await refresh();
     busy = false;
     root.inert = false;
+    if (profileEditor) profileEditor.inert = false;
   }
 }
 type Proposal = { token: string; on: string; off: string[] };

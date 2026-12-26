@@ -1,7 +1,9 @@
 import { button, confirmAction, element, readOnly, setIdentity, status, toggleFor } from "./dom";
-import type { Change, Row } from "./types";
+import type { Change, Profile, Row } from "./types";
+import { profileList } from "./profiles";
 
 type Actions = {
+  profiles: Profile[];
   change: Change;
   select: (id: string) => void;
   switchSet: (row: Row) => void;
@@ -125,5 +127,5 @@ export function renderDashboard(article: HTMLElement, rows: Row[], warnings: str
     "메뉴 막대에서 종료한 뒤 앱을 삭제하세요. 설정도 지우려면 Finder에서 ⇧⌘G로 아래 폴더를 열고 내용을 확인한 뒤 휴지통으로 옮기세요.",
   ]) steps.append(element("li", step));
   cleanup.append(steps, element("code", "~/Library/Application Support/app.devswitch.demo/"));
-  article.replaceChildren(title, stats, heading, list, cleanup);
+  article.replaceChildren(title, stats, profileList(actions.profiles, rows, true, change), heading, list, cleanup);
 }
