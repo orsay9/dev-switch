@@ -9,8 +9,9 @@ const IO: &str = "전환 기록을 확인하세요. switch-pending.json의 내�
 #[derive(Serialize)]
 pub struct Proposal {
     pub token: String,
-    on: String,
-    off: Vec<String>,
+    pub(super) on: String,
+    pub(super) off: Vec<String>,
+    pub(super) members: Vec<String>,
 }
 
 #[derive(PartialEq)]
@@ -33,6 +34,11 @@ enum Guard {
     Proxy,
 }
 
+pub(super) enum Choice {
+    Set(Plan),
+    Profile(super::apply_profile::ProfilePlan),
+}
+
 #[derive(PartialEq)]
 pub(super) struct Plan {
     on: String,
@@ -47,12 +53,17 @@ pub(super) struct Plan {
 pub(super) struct Interrupted {
     pub token: String,
     pub on: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_on: Vec<String>,
     pub off: Vec<String>,
 }
 
 impl Interrupted {
+    pub fn turning_on(&self, id: &str) -> bool {
+        self.on == id || self.also_on.iter().any(|other| other == id)
+    }
     pub fn affects(&self, id: &str) -> bool {
-        self.on == id || self.off.iter().any(|old| old == id)
+        self.turning_on(id) || self.off.iter().any(|old| old == id)
     }
 }
 
@@ -65,8 +76,9 @@ impl<E: Environment> Session<E> {
         match crate::config::read_state(&self.pending_path()) {
             Ok(bytes) => {
                 let record: Interrupted = serde_json::from_slice(&bytes).map_err(|_| IO)?;
-                if record.off.is_empty()
-                    || self.find(&record.on).is_err()
+                if (record.off.is_empty() && record.on.is_empty())
+                    || (!record.on.is_empty() && self.find(&record.on).is_err())
+                    || record.also_on.iter().any(|id| self.find(id).is_err())
                     || record.off.iter().any(|id| self.find(id).is_err())
                 {
                     return Err(IO.into());
@@ -78,7 +90,7 @@ impl<E: Environment> Session<E> {
         }
     }
 
-    fn begin(&self, record: &Interrupted) -> Result<()> {
+    pub(super) fn begin(&self, record: &Interrupted) -> Result<()> {
         let tmp = tempfile::NamedTempFile::new_in(&self.path).map_err(|_| IO)?;
         serde_json::to_writer(tmp.as_file(), record).map_err(|_| IO)?;
         tmp.as_file().sync_all().map_err(|_| IO)?;
@@ -86,14 +98,14 @@ impl<E: Environment> Session<E> {
         Ok(())
     }
 
-    fn check_interrupted(&self, expected: &Interrupted) -> Result<()> {
+    pub(super) fn check_interrupted(&self, expected: &Interrupted) -> Result<()> {
         if self.interrupted()?.as_ref() != Some(expected) {
             return Err(CHANGED.into());
         }
         Ok(())
     }
 
-    fn finish(&self, record: &Interrupted) -> Result<()> {
+    pub(super) fn finish(&self, record: &Interrupted) -> Result<()> {
         self.check_interrupted(record)?;
         fs::remove_file(self.pending_path()).map_err(|_| IO.into())
     }
@@ -131,6 +143,16 @@ impl<E: Environment> Session<E> {
         })
     }
 
+    pub(super) fn set_label(&self, id: &str) -> Result<String> {
+        let set = self.find(id)?;
+        let sets = &self.config.sets;
+        if sets.iter().any(|s| s.id != id && s.name == set.name) {
+            let position = sets.iter().position(|s| s.id == id).ok_or(CHANGED)? + 1;
+            return Ok(format!("{} (목록 {position}번째)", set.name));
+        }
+        Ok(set.name.clone())
+    }
+
     pub fn activate(&mut self, id: &str) -> Result<Option<Proposal>> {
         self.choice = None;
         let plan = self.plan(id).inspect_err(|reason| {
@@ -149,25 +171,17 @@ impl<E: Environment> Session<E> {
             return Ok(None);
         }
         let token = Uuid::new_v4().to_string();
-        let label = |id: &str| -> Result<String> {
-            let set = self.find(id)?;
-            let sets = &self.config.sets;
-            if sets.iter().any(|s| s.id != id && s.name == set.name) {
-                let position = sets.iter().position(|s| s.id == id).ok_or(CHANGED)? + 1;
-                return Ok(format!("{} (목록 {position}번째)", set.name));
-            }
-            Ok(set.name.clone())
-        };
         let proposal = Proposal {
             token: token.clone(),
-            on: label(id)?,
+            on: self.set_label(id)?,
+            members: vec![],
             off: plan
                 .off
                 .iter()
-                .map(|old| label(old))
+                .map(|old| self.set_label(old))
                 .collect::<Result<_>>()?,
         };
-        self.choice = Some((token, plan));
+        self.choice = Some((token, Choice::Set(plan)));
         Ok(Some(proposal))
     }
 
@@ -180,7 +194,21 @@ impl<E: Environment> Session<E> {
             .choice
             .take_if(|(expected, _)| *expected == token)
             .ok_or(CHANGED)?;
-        if self.interrupted()?.is_some() || self.plan(&plan.on)? != plan {
+        let plan = match plan {
+            Choice::Profile(p) => return self.confirm_profile(p),
+            Choice::Set(p) => p,
+        };
+        let result = self.replace_set(token, &plan);
+        if result.is_ok() {
+            for id in plan.off {
+                self.owned.remove(&id);
+            }
+        }
+        result
+    }
+
+    fn replace_set(&mut self, token: String, plan: &Plan) -> Result<()> {
+        if self.interrupted()?.is_some() || self.plan(&plan.on)? != *plan {
             return Err(CHANGED.into());
         }
         for id in plan.off.iter().chain([&plan.on]) {
@@ -193,6 +221,7 @@ impl<E: Environment> Session<E> {
         let record = Interrupted {
             token,
             on: plan.on.clone(),
+            also_on: vec![],
             off: plan.off.clone(),
         };
         self.begin(&record)?;
@@ -205,7 +234,7 @@ impl<E: Environment> Session<E> {
                     return Err(CHANGED.into());
                 }
                 attempted.push(id);
-                self.switch(id, false)?;
+                self.switch_set(id, false)?;
             }
             self.check_config()?;
             self.check_interrupted(&record)?;
@@ -239,7 +268,7 @@ impl<E: Environment> Session<E> {
                     _ => {}
                 }
             }
-            if !self.plan(&plan.on).is_ok_and(|now| now == plan) {
+            if !self.plan(&plan.on).is_ok_and(|now| now == *plan) {
                 return Err(format!("{reason} · {REVIEW}"));
             }
             self.finish(&record)?;

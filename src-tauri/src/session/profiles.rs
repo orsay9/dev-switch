@@ -6,6 +6,14 @@ impl<E: Environment> Session<E> {
     fn save_profiles(&mut self, next: Config) -> Result<()> {
         self.check_config()?;
         next.store(&self.path.join("config.json"))?;
+        if let Some(selected) = &self.selected_profile {
+            if let Some(p) = next.profiles.iter().find(|p| p.id == *selected) {
+                self.owned.retain(|id| p.set_ids.contains(id));
+            } else {
+                self.owned.clear();
+                self.selected_profile = None;
+            }
+        }
         self.config = next;
         self.choice = None;
         Ok(())

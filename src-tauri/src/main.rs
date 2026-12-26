@@ -82,6 +82,9 @@ async fn preview_dotenv(
 #[derive(serde::Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Change {
+    ApplyProfile {
+        id: String,
+    },
     Profile {
         id: String,
         draft: Option<config::Profile>,
@@ -134,9 +137,25 @@ async fn change(
     let manager = window.label() == "manager";
     // 대기는 비동기로 하고, 획득한 잠금은 실제 변경이 끝날 때까지 작업 스레드가 소유한다.
     let mut guard = Arc::clone(state.inner()).lock_owned().await;
+    let progress = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let ws = guard.as_mut().map_err(|e| e.clone())?;
         let s = &mut ws.session;
+        let profile = match &request {
+            Change::ApplyProfile { id } => Some(id.as_str()),
+            Change::Replace { token } => s.pending_profile(token),
+            _ => None,
+        };
+        if let Some(id) = profile {
+            let _ = progress.emit("profile-progress", id);
+            let result = match request {
+                Change::ApplyProfile { id } => s.select_profile(&id),
+                Change::Replace { token } => s.replace(token).map(|()| None),
+                _ => unreachable!(),
+            };
+            let _ = progress.emit("profile-progress", ());
+            return result;
+        }
         match request {
             Change::Profile { id, draft } if manager => s.edit_profile(&id, draft),
             Change::MoveProfile { id, to } if manager => s.move_profile(&id, &to),

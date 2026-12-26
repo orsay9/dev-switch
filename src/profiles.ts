@@ -121,7 +121,14 @@ function editProfile(rows: Row[], change: Change, profile?: Profile) {
   name.focus();
 }
 
-export function profileList(profiles: Profile[], rows: Row[], manager: boolean, change: Change) {
+export type ProfileActions = {
+  profiles: Profile[];
+  selectedProfile: string | null;
+  applyProfile: (id: string) => void;
+  change: Change;
+};
+
+export function profileList(rows: Row[], manager: boolean, { profiles, change, selectedProfile, applyProfile }: ProfileActions) {
   const box = element("div", "", "profiles");
   const heading = element("div", "", "list-heading");
   heading.append(element("h2", "프로필"));
@@ -136,7 +143,15 @@ export function profileList(profiles: Profile[], rows: Row[], manager: boolean, 
     line.classList.toggle("attention", problem);
     const title = element("span", p.name, "name");
     title.title = p.name + " · " + members.map(r => r.name).join(", ");
-    line.append(marker(p.color), title, element("small", status + " · " + active + "/" + p.setIds.length, problem ? "warning" : ""));
+    const apply = button("", () => applyProfile(p.id), "profile-apply");
+    apply.dataset.id = p.id;
+    apply.setAttribute("aria-current", String(selectedProfile === p.id));
+    apply.title = title.title;
+    const summary = status + " · " + active + "/" + p.setIds.length;
+    apply.setAttribute("aria-label", p.name + " 프로필 적용 · " + summary);
+    apply.append(marker(p.color), title, element("small", summary, problem ? "warning" : ""),
+      element("span", selectedProfile === p.id ? "●" : "›", "profile-action"));
+    line.append(apply);
     if (manager) {
       for (const delta of [-1, 1]) {
         const target = profiles[index + delta];

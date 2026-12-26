@@ -81,3 +81,184 @@ fn invalid_members_colors_and_external_changes_cannot_overwrite_config() {
     assert!(Session::open(dir.path().into(), Fake::default()).is_err());
     assert_eq!(fs::read(path).unwrap(), broken);
 }
+
+#[test]
+fn shared_and_independent_sets_survive_profile_changes_and_manual_reactivation() {
+    let (_dir, mut s) = fixture();
+    for (id, key) in [
+        ("shared", "C"),
+        ("manual", "D"),
+        ("independent", "E"),
+        ("next", "F"),
+    ] {
+        s.edit("".into(), Some(set(id, &[(key, id)]))).unwrap();
+    }
+    s.switch("manual", true).unwrap();
+    s.switch("independent", true).unwrap();
+    s.edit_profile("", Some(profile("local", &["dev", "shared", "manual"])))
+        .unwrap();
+    s.edit_profile("", Some(profile("remote", &["shared", "next"])))
+        .unwrap();
+    assert!(s.select_profile("local").unwrap().is_none());
+    let shared = s.journal["shared"].clone();
+    let before = s.journal.clone();
+    let p = s.select_profile("remote").unwrap().unwrap();
+    assert_eq!(p.off, ["dev"]);
+    assert_eq!(p.members, ["next"]);
+    s.cancel_choice(&p.token);
+    assert!(s.replace(p.token).is_err());
+    assert!(s.journal == before);
+    let p = s.select_profile("remote").unwrap().unwrap();
+    s.replace(p.token.clone()).unwrap();
+    assert!(s.replace(p.token).is_err());
+    assert!(s.journal["shared"] == shared);
+    assert!(!s.journal.contains_key("dev"));
+    s.switch("next", false).unwrap();
+    s.switch("next", true).unwrap();
+    assert!(s.select_profile("local").unwrap().is_none());
+    assert_eq!(s.journal.len(), 5);
+    assert!(!s.owned.contains("next") && !s.owned.contains("manual"));
+    s.disable_all().unwrap();
+    assert!(s.owned.is_empty() && s.selected_profile.is_none());
+}
+
+#[test]
+fn profile_confirmation_rechecks_external_edits_before_releasing_manual_conflicts() {
+    let (_dir, mut s) = fixture();
+    s.edit("".into(), Some(set("qa", &[("A", "qa")]))).unwrap();
+    s.edit("".into(), Some(set("extra", &[("X", "extra")])))
+        .unwrap();
+    s.edit_profile("", Some(profile("remote", &["extra", "qa"])))
+        .unwrap();
+    s.switch("dev", true).unwrap();
+    let p = s.select_profile("remote").unwrap().unwrap();
+    assert_eq!(p.off, ["dev"]);
+    s.env.write("B", Some("external")).unwrap();
+    assert!(s.replace(p.token).is_err());
+    assert!(s.select_profile("remote").is_err());
+    assert_eq!(s.env.read("B").unwrap().as_deref(), Some("external"));
+    assert_eq!(s.env.read("A").unwrap().as_deref(), Some("dev"));
+    assert!(s.env.read("X").unwrap().is_none());
+    assert!(s.interrupted().unwrap().is_none());
+}
+
+#[test]
+fn profile_failure_rolls_back_only_this_request_and_marks_unresolved_members_on_restart() {
+    for external in [false, true] {
+        let (dir, mut s) = fixture();
+        s.edit("".into(), Some(set("qa", &[("A", "qa")]))).unwrap();
+        s.edit("".into(), Some(set("last", &[("Z", "last")])))
+            .unwrap();
+        s.edit_profile("", Some(profile("local", &["dev"])))
+            .unwrap();
+        s.edit_profile("", Some(profile("remote", &["qa", "last"])))
+            .unwrap();
+        s.select_profile("local").unwrap();
+        let p = s.select_profile("remote").unwrap().unwrap();
+        s.env.fail = Some("Z".into());
+        s.env.external_on_failure = external.then(|| "B".into());
+        assert!(s.replace(p.token).is_err());
+        assert_eq!(s.selected_profile.as_deref(), Some("local"));
+        assert_eq!(s.env.read("A").unwrap().as_deref(), Some("dev"));
+        assert!(s.env.read("Z").unwrap().is_none());
+        assert_eq!(s.journal.len(), 1);
+        let env = s.env.clone();
+        drop(s);
+        let mut s = Session::open(dir.path().into(), env).unwrap();
+        assert!(s.selected_profile.is_none() && s.owned.is_empty());
+        assert_eq!(s.interrupted().unwrap().is_some(), external);
+        if external {
+            assert!(s.select_profile("local").is_err());
+            assert!(s
+                .rows()
+                .unwrap()
+                .iter()
+                .all(|r| r["attention"] == true && r["interrupted"].is_string()));
+            assert_eq!(s.env.read("B").unwrap().as_deref(), Some("outside"));
+        } else {
+            assert_eq!(s.snapshot(dir.path()).unwrap().counts(), (1, 0));
+        }
+    }
+}
+
+#[test]
+fn hosts_cancel_restores_prior_profile_and_off_only_transition_preserves_shared_set() {
+    let (dir, mut s) = fixture();
+    for (id, ip) in [("first", "127.0.0.1"), ("second", "192.0.2.2")] {
+        s.edit(
+            "".into(),
+            Some(Set {
+                id: id.into(),
+                name: id.into(),
+                data: Data::Hosts {
+                    content: format!("{ip} app.test"),
+                },
+            }),
+        )
+        .unwrap();
+    }
+    s.edit_profile("", Some(profile("local", &["first", "dev"])))
+        .unwrap();
+    s.edit_profile("", Some(profile("remote", &["second"])))
+        .unwrap();
+    s.edit_profile("", Some(profile("limited", &["first"])))
+        .unwrap();
+    s.select_profile("local").unwrap();
+    let before = fs::read(dir.path().join("mock-hosts")).unwrap();
+    s.hosts.auth = Default::default();
+    s.hosts.cancel = true;
+    let p = s.select_profile("remote").unwrap().unwrap();
+    assert!(s.replace(p.token).unwrap_err().contains("취소"));
+    assert_eq!(fs::read(dir.path().join("mock-hosts")).unwrap(), before);
+    assert_eq!(s.env.read("A").unwrap().as_deref(), Some("dev"));
+    assert!(s.interrupted().unwrap().is_none());
+    let p = s.select_profile("limited").unwrap().unwrap();
+    assert!(p.members.is_empty());
+    s.replace(p.token).unwrap();
+    assert!(s.journal.is_empty());
+    assert_eq!(fs::read(dir.path().join("mock-hosts")).unwrap(), before);
+}
+
+#[test]
+fn proxy_profile_conflict_preserves_listener_on_bind_failure_and_rejects_missing_marker() {
+    use std::net::TcpListener;
+    let (dir, mut s) = fixture();
+    let available = TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+    for (id, socket) in [("one", &available), ("two", &busy)] {
+        s.edit(
+            "".into(),
+            Some(Set {
+                id: id.into(),
+                name: id.into(),
+                data: Data::Proxy {
+                    all_programs: true,
+                    program: String::new(),
+                    vip: "192.0.2.9".into(),
+                    port: socket.local_addr().unwrap().port(),
+                    target: "127.0.0.1:1300".parse().unwrap(),
+                },
+            }),
+        )
+        .unwrap();
+    }
+    drop(available);
+    assert!(s
+        .edit_profile("", Some(profile("conflict", &["one", "two"])))
+        .is_err());
+    s.edit_profile("", Some(profile("local", &["one"])))
+        .unwrap();
+    s.edit_profile("", Some(profile("remote", &["dev", "two"])))
+        .unwrap();
+    s.select_profile("local").unwrap();
+    let p = s.select_profile("remote").unwrap().unwrap();
+    assert!(s.replace(p.token).is_err());
+    assert!(s.proxies.healthy("one") && s.journal.is_empty() && s.interrupted().unwrap().is_none());
+    let p = s.select_profile("remote").unwrap().unwrap();
+    let marker = dir.path().join("vip-192.0.2.9.pending");
+    fs::remove_file(&marker).unwrap();
+    assert!(s.replace(p.token).is_err());
+    assert!(s.proxies.healthy("one") && s.journal.is_empty());
+    fs::write(marker, "").unwrap();
+    s.stop_proxies().unwrap();
+}

@@ -617,3 +617,31 @@ dialog.profile-editor {
 .color-fields input[aria-label=HEX] { flex: 2; }
 .profile-editor .profile-error { margin: 8px 0; color: #ac462c; font-size: 12px; }
 .profile-editor .actions { margin-top: 16px; }
+
+.profile-line .profile-apply {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+  padding: 7px 9px;
+  font-size: 13px;
+  border: none;
+  background: transparent;
+}
+.profile-apply[aria-current=true] { background: #edf6f1; color: var(--green); }
+.attention .profile-apply[aria-current=true] { background: transparent; }
+.profile-action { width: 14px; font-size: 16px; line-height: 14px; color: var(--green); }
+.profile-apply[aria-current=true] .profile-action { font-size: 9px; }
+.profile-apply[aria-busy=true] .profile-action {
+  color: transparent;
+  border: 2px solid #bfdacf;
+  border-top-color: var(--green);
+  border-radius: 50%;
+  height: 14px;
+  animation: profile-spin .75s linear infinite;
+}
+@keyframes profile-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .profile-apply[aria-busy=true] .profile-action { animation: none; }
+}
