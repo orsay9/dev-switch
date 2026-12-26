@@ -241,8 +241,23 @@ textarea {
   min-height: 34px;
   background: white;
 }
-.pair .reveal-plain {
-  flex: 1;
+.pair .masked {
+  background: #f8faf9;
+  resize: none;
+}
+.pair .masked::placeholder {
+  letter-spacing: 2px;
+  color: #64776f;
+}
+.pair .plain-visibility {
+  display: grid;
+  place-items: center;
+  padding: 7px;
+  flex: none;
+  border-color: transparent;
+  color: #526a60;
+}
+.pair .plain-visibility[aria-pressed=true] {
   color: var(--green);
 }
 .pair textarea,
