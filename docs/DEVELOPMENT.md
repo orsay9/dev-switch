@@ -54,6 +54,8 @@ npm run build
 
 ## 격리된 UI 검사
 
+메뉴 막대는 실제 앱의 상태 막대 버튼에서 툴팁과 템플릿 여부를 읽는다. 켜짐·복원 경고·모두 꺼짐, 세트가 없는 Hosts·VIP 경고와 Keychain 등록·누락을 확인한다. 밝은 메뉴 막대와 어두운 메뉴 막대에서의 시인성은 별도 육안 검사 대상이다.
+
 ```sh
 APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app --features smoke --config '{"productName":"DevSwitchSmoke"}'
 ./src-tauri/target/release/bundle/macos/DevSwitchSmoke.app/Contents/MacOS/devswitch
