@@ -137,7 +137,10 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             assert!(!dir.join(".zshrc").exists());
             println!("PASS: zsh opt-in and removal (temporary home)");
             click(&editor, ".create");
-            eval(&editor,"document.querySelector('.title input').value='Session';document.querySelector('.pair input').value='DB_PASSWORD';document.querySelector('.pair textarea').value='Bearer simulated-only\\nexample';true");
+            eval(
+                &editor,
+                "document.querySelector('.title input').value='Session';true",
+            );
             eval(&editor, "document.querySelector('.title input').dispatchEvent(new Event('input',{bubbles:true}));true");
             click(&editor, "#home");
             click(&editor, "dialog button");
@@ -724,6 +727,9 @@ fn check_keychain_draft(dir: &std::path::Path, editor: &WebviewWindow, panel: &W
 }
 
 fn check_new_variables(editor: &WebviewWindow) {
+    click(editor, ".primary");
+    wait(editor, "document.querySelector('output').textContent.includes('항목을 하나 이상') && !document.querySelector('.pick')");
+    eval(editor, "document.querySelector('.pair input').value='DB_PASSWORD';document.querySelector('.pair textarea').value='Bearer simulated-only\\nexample';true");
     click(editor, ".plain-visibility");
     check_masked(editor);
     click(editor, "fieldset > button");
@@ -770,6 +776,20 @@ fn check_plain_editor(editor: &WebviewWindow, panel: &WebviewWindow) {
     wait(editor, "document.querySelectorAll('.pair').length===2 && document.querySelector('.set-help').textContent.includes('평문')");
     click(editor, ".pair:last-child .plain-visibility");
     wait(editor, "document.querySelector('.pair:last-child input').value==='ALLOW_EMPTY' && document.querySelector('.pair:last-child textarea:not(.masked)')?.value===''");
+    // 기존 행은 실수로 이름을 비워도 저장에서 빠지거나 삭제되지 않아야 한다.
+    eval(
+        editor,
+        "document.querySelector('.pair:last-child input').value='';true",
+    );
+    click(editor, ".primary");
+    wait(
+        editor,
+        "document.querySelector('output').textContent.includes('변수 이름')",
+    );
+    eval(
+        editor,
+        "document.querySelector('.pair:last-child input').value='ALLOW_EMPTY';true",
+    );
     click(editor, "fieldset > button");
     for window in [editor, panel] {
         window
