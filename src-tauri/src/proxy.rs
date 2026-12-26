@@ -29,6 +29,12 @@ pub struct Plan {
     target: SocketAddr,
 }
 impl Plan {
+    fn overlaps(self, other: Self) -> bool {
+        other.ip == self.ip
+            || other.target.ip() == IpAddr::V4(self.ip)
+            || self.target.ip() == IpAddr::V4(other.ip)
+    }
+
     pub fn new(set: &Set) -> Result<Self> {
         let rule = set.proxy_rule()?;
         if rule.program.is_some() {
@@ -77,6 +83,33 @@ pub struct Manager {
     retiring: RefCell<Option<Helper>>,
 }
 impl Manager {
+    // 계획 중에는 복구 파일을 정리하거나 포트를 열지 않는다.
+    pub fn conflicts(&self, dir: &Path, set: &Set) -> Result<Vec<String>> {
+        let plan = Plan::new(set)?;
+        if self.settling() || self.contains(&set.id) {
+            return Err(UNKNOWN.into());
+        }
+        let mut off = Vec::new();
+        for (id, active) in &self.active {
+            if plan.overlaps(active.plan) {
+                if !valid_marker(&marker(dir, active.plan.ip))? || !self.healthy(id) {
+                    return Err(UNKNOWN.into());
+                }
+                off.push(id.clone());
+            }
+        }
+        let owned = |ip| self.active.values().any(|a| a.plan.ip == ip);
+        if !owned(plan.ip) && (valid_marker(&marker(dir, plan.ip))? || present(dir, plan.ip)?) {
+            return Err(UNKNOWN.into());
+        }
+        if let IpAddr::V4(target) = plan.target.ip() {
+            if !owned(target) && valid_marker(&marker(dir, target))? {
+                return Err(UNKNOWN.into());
+            }
+        }
+        Ok(off)
+    }
+
     pub fn contains(&self, id: &str) -> bool {
         self.active.contains_key(id)
     }
@@ -157,10 +190,7 @@ impl Manager {
             return Err("이미 사용 중입니다.".into());
         }
         for other in self.active.values().map(|a| a.plan) {
-            if other.ip == plan.ip
-                || other.target.ip() == IpAddr::V4(plan.ip)
-                || plan.target.ip() == IpAddr::V4(other.ip)
-            {
+            if plan.overlaps(other) {
                 return Err("같은 VIP 또는 연쇄 전환입니다. 기존 세트를 먼저 끄세요.".into());
             }
         }
@@ -215,6 +245,9 @@ impl Manager {
         let ip = active.plan.ip;
         if let Some(task) = active.task.take() {
             task.abort();
+            // 같은 포트에 다시 바인딩하기 전에 accept 작업만 종료한다.
+            // 이미 수락한 연결의 중계 작업은 독립적으로 끝난다.
+            let _ = tauri::async_runtime::block_on(task);
         }
         if self.connected() {
             self.request("del", ip)?;

@@ -148,12 +148,45 @@ async function perform(run: () => Promise<void>, success: string, after?: () => 
     root.inert = false;
   }
 }
-function switchSet(row: Row) {
+type Proposal = { token: string; on: string; off: string[] };
+
+function confirmSwitch(plan: Proposal) {
+  const dialog = element("dialog", "", "replacement");
+  dialog.setAttribute("aria-labelledby", "switch-title");
+  const title = element("h2", "세트를 전환할까요?");
+  title.id = "switch-title";
+  const list = element("ul");
+  for (const name of plan.off) list.append(element("li", name));
+  const actions = element("div", "", "actions");
+  actions.append(
+    button("취소", () => dialog.close()),
+    button("전환", () => {
+      dialog.close("replace");
+      void change({ action: "replace", token: plan.token });
+    }, "primary"),
+  );
+  dialog.append(title, element("small", "끄는 세트 · " + plan.off.length + "개"), list,
+    element("small", "켜는 세트"), element("strong", plan.on), actions);
+  dialog.onclose = () => {
+    dialog.remove();
+    if (dialog.returnValue !== "replace")
+      void invoke("change", { request: { action: "cancel", token: plan.token } }).catch(refresh);
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+async function switchSet(row: Row) {
   if (manager && hasDraft() && !row.enabled) {
     output.textContent = "변경 내용을 먼저 저장하세요.";
     return;
   }
-  return change({ action: "switch", id: row.id, target: !row.enabled });
+  const request = { action: "switch", id: row.id, target: !row.enabled };
+  let plan: Proposal | null = null;
+  await perform(async () => {
+    plan = await invoke<Proposal | null>("change", { request });
+  }, "");
+  if (plan) confirmSwitch(plan);
 }
 function select(id: string | undefined) {
   if (hasDraft()) {
@@ -214,8 +247,9 @@ if (manager) {
     .querySelector("#quit")!
     .addEventListener("click", () => invoke("quit").catch(e => { output.textContent = String(e); }));
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") void invoke("hide_panel");
+    if (e.key === "Escape" && !document.querySelector("dialog[open]")) void invoke("hide_panel");
   });
+  window.addEventListener("blur", () => document.querySelector<HTMLDialogElement>("dialog.replacement")?.close());
 }
 await listen("changed", refresh);
 window.addEventListener("focus", refresh);
