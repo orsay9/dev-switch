@@ -99,23 +99,23 @@ fn shared_and_independent_sets_survive_profile_changes_and_manual_reactivation()
         .unwrap();
     s.edit_profile("", Some(profile("remote", &["shared", "next"])))
         .unwrap();
-    assert!(s.select_profile("local").unwrap().is_none());
+    assert!(s.switch_profile("local", true).unwrap().is_none());
     let shared = s.journal["shared"].clone();
     let before = s.journal.clone();
-    let p = s.select_profile("remote").unwrap().unwrap();
+    let p = s.switch_profile("remote", true).unwrap().unwrap();
     assert_eq!(p.off, ["dev"]);
     assert_eq!(p.members, ["next"]);
     s.cancel_choice(&p.token);
     assert!(s.replace(p.token).is_err());
     assert!(s.journal == before);
-    let p = s.select_profile("remote").unwrap().unwrap();
+    let p = s.switch_profile("remote", true).unwrap().unwrap();
     s.replace(p.token.clone()).unwrap();
     assert!(s.replace(p.token).is_err());
     assert!(s.journal["shared"] == shared);
     assert!(!s.journal.contains_key("dev"));
     s.switch("next", false).unwrap();
     s.switch("next", true).unwrap();
-    assert!(s.select_profile("local").unwrap().is_none());
+    assert!(s.switch_profile("local", true).unwrap().is_none());
     assert_eq!(s.journal.len(), 5);
     assert!(!s.owned.contains("next") && !s.owned.contains("manual"));
     s.disable_all().unwrap();
@@ -131,11 +131,11 @@ fn profile_confirmation_rechecks_external_edits_before_releasing_manual_conflict
     s.edit_profile("", Some(profile("remote", &["extra", "qa"])))
         .unwrap();
     s.switch("dev", true).unwrap();
-    let p = s.select_profile("remote").unwrap().unwrap();
+    let p = s.switch_profile("remote", true).unwrap().unwrap();
     assert_eq!(p.off, ["dev"]);
     s.env.write("B", Some("external")).unwrap();
     assert!(s.replace(p.token).is_err());
-    assert!(s.select_profile("remote").is_err());
+    assert!(s.switch_profile("remote", true).is_err());
     assert_eq!(s.env.read("B").unwrap().as_deref(), Some("external"));
     assert_eq!(s.env.read("A").unwrap().as_deref(), Some("dev"));
     assert!(s.env.read("X").unwrap().is_none());
@@ -153,8 +153,8 @@ fn profile_failure_rolls_back_only_this_request_and_marks_unresolved_members_on_
             .unwrap();
         s.edit_profile("", Some(profile("remote", &["qa", "last"])))
             .unwrap();
-        s.select_profile("local").unwrap();
-        let p = s.select_profile("remote").unwrap().unwrap();
+        s.switch_profile("local", true).unwrap();
+        let p = s.switch_profile("remote", true).unwrap().unwrap();
         s.env.fail = Some("Z".into());
         s.env.external_on_failure = external.then(|| "B".into());
         assert!(s.replace(p.token).is_err());
@@ -168,7 +168,7 @@ fn profile_failure_rolls_back_only_this_request_and_marks_unresolved_members_on_
         assert!(s.selected_profile.is_none() && s.owned.is_empty());
         assert_eq!(s.interrupted().unwrap().is_some(), external);
         if external {
-            assert!(s.select_profile("local").is_err());
+            assert!(s.switch_profile("local", true).is_err());
             assert!(s
                 .rows()
                 .unwrap()
@@ -203,16 +203,16 @@ fn hosts_cancel_restores_prior_profile_and_off_only_transition_preserves_shared_
         .unwrap();
     s.edit_profile("", Some(profile("limited", &["first"])))
         .unwrap();
-    s.select_profile("local").unwrap();
+    s.switch_profile("local", true).unwrap();
     let before = fs::read(dir.path().join("mock-hosts")).unwrap();
     s.hosts.auth = Default::default();
     s.hosts.cancel = true;
-    let p = s.select_profile("remote").unwrap().unwrap();
+    let p = s.switch_profile("remote", true).unwrap().unwrap();
     assert!(s.replace(p.token).unwrap_err().contains("취소"));
     assert_eq!(fs::read(dir.path().join("mock-hosts")).unwrap(), before);
     assert_eq!(s.env.read("A").unwrap().as_deref(), Some("dev"));
     assert!(s.interrupted().unwrap().is_none());
-    let p = s.select_profile("limited").unwrap().unwrap();
+    let p = s.switch_profile("limited", true).unwrap().unwrap();
     assert!(p.members.is_empty());
     s.replace(p.token).unwrap();
     assert!(s.journal.is_empty());
@@ -250,15 +250,88 @@ fn proxy_profile_conflict_preserves_listener_on_bind_failure_and_rejects_missing
         .unwrap();
     s.edit_profile("", Some(profile("remote", &["dev", "two"])))
         .unwrap();
-    s.select_profile("local").unwrap();
-    let p = s.select_profile("remote").unwrap().unwrap();
+    s.switch_profile("local", true).unwrap();
+    let p = s.switch_profile("remote", true).unwrap().unwrap();
     assert!(s.replace(p.token).is_err());
     assert!(s.proxies.healthy("one") && s.journal.is_empty() && s.interrupted().unwrap().is_none());
-    let p = s.select_profile("remote").unwrap().unwrap();
+    let p = s.switch_profile("remote", true).unwrap().unwrap();
     let marker = dir.path().join("vip-192.0.2.9.pending");
     fs::remove_file(&marker).unwrap();
     assert!(s.replace(p.token).is_err());
     assert!(s.proxies.healthy("one") && s.journal.is_empty());
     fs::write(marker, "").unwrap();
     s.stop_proxies().unwrap();
+}
+
+#[test]
+fn turning_off_a_profile_preserves_manual_sets_and_rejects_stale_requests() {
+    let (_dir, mut s) = fixture();
+    for (id, key) in [("shared", "X"), ("manual", "Y"), ("other", "Z")] {
+        s.edit(String::new(), Some(set(id, &[(key, id)]))).unwrap();
+    }
+    s.edit_profile("", Some(profile("local", &["dev", "shared", "manual"])))
+        .unwrap();
+    s.edit_profile("", Some(profile("remote", &["shared", "manual"])))
+        .unwrap();
+    for id in ["manual", "other"] {
+        s.switch(id, true).unwrap();
+    }
+    let before = s.journal.clone();
+    s.switch_profile("local", true).unwrap();
+    let p = s.switch_profile("remote", true).unwrap().unwrap();
+    s.replace(p.token).unwrap();
+    assert!(s.switch_profile("local", false).is_err());
+    assert!(s.journal.contains_key("shared"));
+    assert!(s.switch_profile("remote", false).unwrap().is_none());
+    assert!(s.selected_profile.is_none() && s.owned.is_empty());
+    assert!(s.journal == before);
+    assert!(s.switch_profile("remote", false).is_err());
+
+    s.switch_profile("local", true).unwrap();
+    s.switch("dev", false).unwrap();
+    s.switch("dev", true).unwrap();
+    s.switch_profile("local", false).unwrap();
+    assert!(s.journal.contains_key("dev") && !s.journal.contains_key("shared"));
+    assert_eq!(s.journal.len(), 3);
+}
+
+#[test]
+fn profile_off_rechecks_ownership_and_rolls_back_on_cancel() {
+    let (dir, mut s) = fixture();
+    s.edit(
+        String::new(),
+        Some(Set {
+            id: "api".into(),
+            name: "API".into(),
+            data: Data::Hosts {
+                content: "127.0.0.1 api.test".into(),
+            },
+        }),
+    )
+    .unwrap();
+    s.edit_profile("", Some(profile("local", &["dev", "api"])))
+        .unwrap();
+    s.switch_profile("local", true).unwrap();
+    let hosts = dir.path().join("mock-hosts");
+    let before = fs::read(&hosts).unwrap();
+    let journal = s.journal.clone();
+
+    s.env.write("A", Some("external")).unwrap();
+    assert!(s.switch_profile("local", false).is_err());
+    assert_eq!(s.env.read("A").unwrap().as_deref(), Some("external"));
+    assert_eq!(fs::read(&hosts).unwrap(), before);
+    assert!(s.interrupted().unwrap().is_none());
+    s.env.write("A", Some("dev")).unwrap();
+    s.hosts.auth = Default::default();
+    s.hosts.cancel = true;
+    assert!(s.switch_profile("local", false).is_err());
+    assert!(s.journal == journal && s.interrupted().unwrap().is_none());
+    assert_eq!(s.env.read("A").unwrap().as_deref(), Some("dev"));
+    assert_eq!(fs::read(&hosts).unwrap(), before);
+    assert_eq!(s.selected_profile.as_deref(), Some("local"));
+    assert_eq!(s.owned.len(), 2);
+    s.hosts.cancel = false;
+    s.switch_profile("local", false).unwrap();
+    assert!(s.journal.is_empty() && s.hosts.ids().unwrap().is_empty());
+    assert!(s.selected_profile.is_none() && s.owned.is_empty());
 }

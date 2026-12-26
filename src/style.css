@@ -187,6 +187,7 @@ output {
 }
 .panel output { bottom: 58px; }
 output:empty { display: none; }
+output .success { color: var(--green); }
 output:not(:empty) {
   padding: 8px 12px;
   background: #fff;
@@ -475,12 +476,13 @@ aside .state { max-width: 70px; text-align: right; font-size: 11px; }
 aside #zsh { font-size: 12px; border-color: transparent; background: transparent; }
 aside #zsh:hover { background: #e3efe9; }
 article > .set-help { margin: 10px 0; color: #526860; }
-.list-tools { display: flex; gap: 4px; }
-.list-tools .reorder { color: var(--green); }
-.set-line[draggable=true] { min-height: 62px; cursor: grab; user-select: none; -webkit-user-select: none; }
+.list-tools, .profile-tools { display: flex; gap: 4px; }
+.list-tools .reorder, .profile-tools .profile-reorder { color: var(--green); }
+.set-line[draggable=true] { min-height: 62px; }
+.set-line[draggable=true], .profile-line[draggable=true] { cursor: grab; user-select: none; -webkit-user-select: none; }
 .grip { color: #7d928b; font-size: 19px; }
 .move { padding: 4px 9px; font-size: 16px; }
-.set-line.drop-target { background: #e3f4eb; box-shadow: inset 3px 0 var(--green); }
+.set-line.drop-target, .profile-line.drop-target { background: #e3f4eb; box-shadow: inset 3px 0 var(--green); }
 
 .cleanup { margin: 20px 0; color: #53665f; font-size: 12px; line-height: 1.6; }
 .cleanup summary { cursor: pointer; }
@@ -571,7 +573,7 @@ dialog.replacement[open] {
   padding: 6px 10px;
 }
 .profile-line button { padding: 4px 8px; font-size: 12px; }
-.profile-line .profile-move { border-color: transparent; background: transparent; }
+.profile-line .move { font-size: 16px; }
 .profile-line.attention { background: #fff5ec; }
 .profile-dot {
   flex: none;
@@ -582,10 +584,60 @@ dialog.replacement[open] {
   box-shadow: inset 0 0 0 1px #20373142, 0 0 0 2px white, 0 0 0 3px #20373114;
 }
 .profile-dot.unset { box-shadow: none; border: 1px dashed #8d9e98; }
-.panel .profiles .list-heading { margin: 6px; }
-.panel .profiles h2 { color: #61756f; font-size: 11px; }
-.panel .profile-line { padding-inline: 7px; }
-.panel .profile-line:last-child { margin-bottom: 8px; }
+.profile-group {
+  margin: 9px 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: white;
+}
+.profile-group summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: #f1f6f3;
+  color: #49645b;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.profile-group summary::-webkit-details-marker { display: none; }
+.profile-group summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin-right: 4px;
+  border-right: 1.5px solid;
+  border-bottom: 1.5px solid;
+  transform: rotate(-45deg);
+}
+.profile-group[open] summary { border-radius: 10px 10px 0 0; }
+.profile-group[open] summary::before { transform: translateY(-2px) rotate(45deg); }
+.profile-group[open] .collapsed-name { display: none; }
+.profile-count { color: #63776f; font-variant-numeric: tabular-nums; }
+.collapsed-name {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--green);
+}
+.profile-group .profile-line { min-height: 36px; padding: 3px 5px; border: none; }
+.profile-group .profile-line + .profile-line { border-top: 1px solid #edf1ef; }
+.profile-group .profile-line:last-child { border-radius: 0 0 10px 10px; }
+.panel .nav-meta {
+  position: sticky;
+  top: 0;
+  margin: 0;
+  padding: 8px 7px 4px;
+  z-index: 1;
+  background: #fbfcfc;
+}
 dialog.profile-editor {
   width: min(470px, 94vw);
   max-width: none;
@@ -631,10 +683,12 @@ dialog.profile-editor {
 }
 .profile-apply[aria-current=true] { background: #edf6f1; color: var(--green); }
 .attention .profile-apply[aria-current=true] { background: transparent; }
-.profile-action { width: 14px; font-size: 16px; line-height: 14px; color: var(--green); }
-.profile-apply[aria-current=true] .profile-action { font-size: 9px; }
+.profile-action { flex: none; min-width: 14px; font-size: 16px; line-height: 14px; color: var(--green); }
+.profile-apply[aria-current=true] .profile-action { font-size: 12px; font-weight: 600; }
 .profile-apply[aria-busy=true] .profile-action {
   color: transparent;
+  overflow: hidden;
+  width: 14px;
   border: 2px solid #bfdacf;
   border-top-color: var(--green);
   border-radius: 50%;
