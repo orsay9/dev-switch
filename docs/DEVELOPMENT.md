@@ -42,12 +42,12 @@ npm run build
 )
 ```
 
-일반 테스트는 실제 로그인 세션에 쓰는 두 검사를 제외한다. [Keychain 쿼리 검사](../src-tauri/tests/keychain_queries.m)는 네이티브 입력창과 키체인 호출을 모의 구현으로 대체한다.
+일반 테스트는 실제 로그인 세션에 쓰는 두 검사를 제외한다. [Keychain 쿼리 검사](../src-tauri/tests/keychain_queries.m)는 네이티브 입력창, LocalAuthentication과 키체인 호출을 모의 구현으로 대체한다. 등록·조회 시 인증 생략, 교체·해제 시 요청별 인증, 취소·실패·사용 불가와 대상 변경 시 쓰기 차단을 검사한다.
 
 ```sh
 (
   cd src-tauri &&
-  clang -fobjc-arc -Wall -Werror -framework AppKit -framework Security tests/keychain_queries.m -o target/keychain-queries &&
+  clang -fobjc-arc -Wall -Werror -framework AppKit -framework Security -framework LocalAuthentication tests/keychain_queries.m -o target/keychain-queries &&
   target/keychain-queries
 )
 ```
@@ -59,6 +59,8 @@ npm run build
 프로필을 끌 때는 수동으로 켠 구성 세트 유지, 다른 창의 오래된 끄기 요청 거부, 인증 취소 후의 복원을 검사한다. 격리 UI에서는 프로필 드래그 정렬과 재시작 후 순서, 메뉴 막대의 그룹 간격과 접힘 유지, 부분 적용과 일괄 끄기, 성공 안내의 자동 닫기를 확인한다.
 
 ## 격리된 UI 검사
+
+Keychain 교체와 등록 해제 중 모의 인증을 지연한다. 두 창이 응답하고 추가 변경 요청을 거부하는지, 인증 취소 후 등록 상태와 설정이 유지되고 다시 시도할 수 있는지 확인한다.
 
 메뉴 막대에서 충돌 전환을 취소한 뒤 승인하고 대시보드에서 원래 세트로 전환한다. 중단 기록을 넣어 두 창과 메뉴 막대 경고를 확인하고 설정 관리에서 알림을 지운다.
 
@@ -114,6 +116,10 @@ ad-hoc 서명 검증은 [Gatekeeper](https://support.apple.com/guide/security/ga
 ## 실제 Mac 연동 검사
 
 아래 검사는 일반 테스트와 달리 시스템 상태를 바꾼다. 먼저 대상과 원복 조건을 확인한다.
+
+### Keychain 본인 인증
+
+검사용 새 세트와 일회용 값만 사용한다. 미등록 상태에서 등록하고 조회 정보를 확인한다. 교체와 등록 해제 시 각각 macOS 인증창에서 본인 인증을 완료한다. 교체 후 Account가 유지되고 등록 해제 후 키체인 항목이 사라지는지 확인한다. 중단했다면 검사용 항목만 등록 해제하고 검사용 세트를 지운다. 실제 비밀값이나 Mac 로그인 암호를 테스트 코드와 로그에 남기지 않는다.
 
 ### 로그인 세션과 새 zsh 탭
 

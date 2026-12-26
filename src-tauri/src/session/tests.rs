@@ -659,6 +659,50 @@ fn keychain_scopes_same_key_to_one_set_and_preserves_other_items() {
 }
 
 #[test]
+fn keychain_auth_errors_preserve_the_item_and_saved_reference_until_retry() {
+    use secrets::Operation::*;
+    let (dir, mut s) = fixture();
+    s.edit("".into(), Some(secret_set("vault", ""))).unwrap();
+    s.vault.auth_error = Some(-4);
+    s.secret("vault", "API_TOKEN", Add).unwrap();
+    let path = dir.path().join("config.json");
+    let config = fs::read(&path).unwrap();
+    let items = s.vault.items.clone();
+    for (code, message) in [
+        (-2, "취소"),
+        (-4, "사용할 수 없"),
+        (-5, "실패"),
+        (-6, "바뀌었"),
+    ] {
+        s.vault.auth_error = Some(code);
+        for op in [Replace, Remove] {
+            assert!(s
+                .secret("vault", "API_TOKEN", op)
+                .unwrap_err()
+                .contains(message));
+            assert!(s.vault.items == items && fs::read(&path).unwrap() == config);
+            assert_eq!(
+                s.rows().unwrap()[1]["data"]["variables"][1]["state"],
+                "registered"
+            );
+        }
+    }
+    s.vault.auth_error = None;
+    s.secret("vault", "API_TOKEN", Replace).unwrap();
+    assert!(fs::read(&path).unwrap() == config);
+    s.vault.items.clear();
+    s.vault.auth_error = Some(-2);
+    assert!(s.secret("vault", "API_TOKEN", Remove).is_err());
+    assert!(fs::read(&path).unwrap() == config);
+    s.vault.auth_error = None;
+    s.secret("vault", "API_TOKEN", Remove).unwrap();
+    assert_eq!(
+        s.rows().unwrap()[1]["data"]["variables"][1]["state"],
+        "empty"
+    );
+}
+
+#[test]
 fn keychain_rejects_forged_references_denial_and_missing_replacement() {
     use secrets::Operation::*;
     let (_dir, mut s) = fixture();

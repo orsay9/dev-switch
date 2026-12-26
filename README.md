@@ -14,7 +14,7 @@ DevSwitch는 macOS 메뉴 막대에서 개발 환경을 전환하는 앱입니�
 | **[Hosts](docs/USAGE.md#hosts-전환)** | 도메인이 지정한 IP를 가리키도록 `/etc/hosts`에 매핑을 추가합니다. 끄면 해당 세트의 매핑만 제거합니다. |
 | **[Environment](docs/USAGE.md#일반-환경변수)** | 현재 로그인 세션의 환경변수를 설정해 새로 실행하는 앱에 전달합니다. [새 zsh 탭](docs/USAGE.md#terminal을-재시작하지-않고-새-탭에-반영하기)에도 적용할 수 있습니다. |
 | **[Proxy](docs/USAGE.md#transparent-proxy--ipv4-vip-전환)** | 프로젝트의 접속 주소를 유지하면서 가상 IP(VIP)의 특정 TCP 포트로 들어오는 연결을 다른 IP와 포트로 중계합니다. |
-| **[Keychain](docs/USAGE.md#비밀키-등록과-해제)** | macOS 키체인에 비밀번호와 토큰을 등록하고 교체하거나 삭제합니다. 필요한 앱이 키체인에서 직접 읽습니다. |
+| **[Keychain](docs/USAGE.md#비밀키-등록과-해제)** | macOS 키체인에 비밀번호와 토큰을 등록합니다. v0.2.1부터 교체와 등록 해제 시 Mac에서 본인 인증을 요청합니다. 필요한 앱이 키체인에서 직접 읽습니다. |
 
 ## 설치와 실행
 

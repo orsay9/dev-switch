@@ -122,7 +122,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
       fields.replaceChildren(element("h3", "원본 VIP 또는 도메인 · 포트"), source,
         element("h3", "연결할 물리 IP · 포트"), destination);
     } else if (kind.value === "keychain") {
-      help.textContent = "키 이름을 저장한 뒤 값을 등록하세요. 등록 해제 시 Keychain에서도 삭제됩니다.";
+      help.textContent = "키 이름을 저장한 뒤 값을 등록하세요. 교체와 등록 해제에는 Mac 본인 인증이 필요합니다. 등록을 해제하면 Keychain에서도 삭제됩니다.";
       const list = row ? vars : keys;
       if (!list.children.length) addSecretTo(list);
       fields.replaceChildren(list, button("＋ 비밀키 추가", () => {
