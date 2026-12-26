@@ -1,4 +1,6 @@
+mod apply_profile;
 pub mod dotenv;
+mod profiles;
 mod replacement;
 pub use replacement::Proposal;
 mod snapshot;
@@ -30,7 +32,9 @@ struct Record {
 type Journal = BTreeMap<String, BTreeMap<String, Record>>;
 
 pub struct Session<E> {
-    choice: Option<(String, replacement::Plan)>,
+    choice: Option<(String, replacement::Choice)>,
+    selected_profile: Option<String>,
+    owned: HashSet<String>,
     config: Config,
     vault: secrets::Vault,
     path: PathBuf,
@@ -141,6 +145,8 @@ impl<E: Environment> Session<E> {
         }
         Ok(Self {
             choice: None,
+            selected_profile: None,
+            owned: HashSet::new(),
             hosts: crate::hosts::Hosts::open(&path)?,
             proxies,
             config,
@@ -259,6 +265,14 @@ impl<E: Environment> Session<E> {
     }
 
     pub fn switch(&mut self, id: &str, target: bool) -> Result<()> {
+        let result = self.switch_set(id, target);
+        if !target && result.is_ok() {
+            self.owned.remove(id);
+        }
+        result
+    }
+
+    fn switch_set(&mut self, id: &str, target: bool) -> Result<()> {
         self.choice = None;
         if matches!(self.find(id)?.data, Data::Proxy { .. }) {
             self.errors.remove(id);
@@ -314,6 +328,8 @@ impl<E: Environment> Session<E> {
     }
 
     pub fn disable_all(&mut self) -> Result<()> {
+        self.owned.clear();
+        self.selected_profile = None;
         self.choice = None;
         let ids: Vec<_> = self.journal.keys().cloned().collect();
         let proxy_failed = self.stop_proxies().is_err()

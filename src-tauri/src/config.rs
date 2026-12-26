@@ -31,6 +31,65 @@ pub(crate) fn read_state(path: &Path) -> std::io::Result<Vec<u8>> {
 pub struct Config {
     version: u32,
     pub sets: Vec<Set>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<Profile>,
+}
+
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub set_ids: Vec<String>,
+    pub color: Option<String>,
+}
+
+impl Profile {
+    fn validate(&self, config: &Config) -> Result<()> {
+        if self.name.trim().is_empty() || self.id.trim().is_empty() || self.set_ids.is_empty() {
+            return Err("프로필 이름과 세트를 하나 이상 지정하세요.".into());
+        }
+        if let Some(color) = &self.color {
+            if color.len() != 7
+                || !color.starts_with('#')
+                || !color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err("색상은 #RRGGBB 형식으로 입력하세요.".into());
+            }
+        }
+        let mut ids = std::collections::HashSet::new();
+        let mut hosts = std::collections::HashSet::new();
+        let mut keys = std::collections::HashSet::new();
+        let mut proxies = Vec::new();
+        for id in &self.set_ids {
+            if !ids.insert(id) {
+                return Err("프로필에 같은 세트를 두 번 넣을 수 없습니다.".into());
+            }
+            let set = config.sets.iter().find(|s| s.id == *id).ok_or_else(|| {
+                format!("‘{}’ 프로필에서 참조 중인 세트를 확인하세요.", self.name)
+            })?;
+            let conflict = match &set.data {
+                Data::Hosts { .. } => set.host_aliases()?.into_keys().any(|k| !hosts.insert(k)),
+                Data::Environment { .. } if !set.locked() => {
+                    set.variables()?.into_keys().any(|k| !keys.insert(k))
+                }
+                Data::Proxy { .. } => {
+                    let plan = crate::proxy::Plan::new(set)?;
+                    let overlap = proxies.iter().any(|other| plan.overlaps(*other));
+                    proxies.push(plan);
+                    overlap
+                }
+                _ => return Err("관리 전용 세트는 프로필에 포함할 수 없습니다.".into()),
+            };
+            if conflict {
+                return Err(format!(
+                    "‘{}’ 프로필 안에서 ‘{}’ 세트가 다른 세트와 충돌합니다.",
+                    self.name, set.name
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
@@ -336,6 +395,13 @@ impl Config {
                 }
                 Data::RetiredTcp { .. } => {}
             }
+        }
+        let mut profile_names = std::collections::HashSet::new();
+        for profile in &self.profiles {
+            if !ids.insert(&profile.id) || !profile_names.insert(profile.name.trim()) {
+                return Err("프로필 이름이나 ID가 중복됩니다.".into());
+            }
+            profile.validate(self)?;
         }
         Ok(())
     }

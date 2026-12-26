@@ -69,6 +69,19 @@ pub struct Status {
     pub conflicts: BTreeMap<String, String>,
 }
 
+#[derive(PartialEq)]
+pub struct Batch {
+    pub before: BTreeSet<String>,
+    after: BTreeSet<String>,
+    hash: String,
+}
+
+impl Batch {
+    pub fn removed(&self) -> impl Iterator<Item = &String> {
+        self.before.difference(&self.after)
+    }
+}
+
 pub struct Hosts {
     pub auth: Authorization,
     path: PathBuf,
@@ -265,23 +278,29 @@ impl Hosts {
         self.update(config, request, None)
     }
 
-    pub fn conflicts(&self, config: &Config, set: &Set) -> Result<(Vec<String>, String)> {
+    pub fn batch(&self, config: &Config, wanted: &[String], release: &[String]) -> Result<Batch> {
         let (state, bytes) = self.inspect()?;
         if state.verify || state.pending.is_some() {
             return Err(VERIFY.into());
         }
         let (range, owners) = state.current.locate(config, &bytes)?;
+        let before = state.current.ids.clone();
         let mut next = state.current;
-        let mut off = BTreeSet::new();
-        for name in set.host_aliases()?.keys() {
-            if let Some(owner) = owners.get(name) {
-                if owner.id != set.id {
-                    off.insert(owner.id.clone());
+        for id in release {
+            next.ids.remove(id);
+        }
+        for id in wanted {
+            let set = config.sets.iter().find(|s| s.id == *id).ok_or(DAMAGED)?;
+            for name in set.host_aliases()?.keys() {
+                if let Some(owner) = owners.get(name) {
                     next.ids.remove(&owner.id);
                 }
             }
         }
-        next.ids.insert(set.id.clone());
+        next.ids.extend(wanted.iter().cloned());
+        if before.is_empty() {
+            next.separator = !bytes.is_empty() && !bytes.ends_with(b"\n");
+        }
         let (_, proposed) = next.render(config)?;
         for names in [&owners, &proposed] {
             if let Some(reason) = manual_conflicts(&bytes, range.clone(), names)
@@ -291,11 +310,28 @@ impl Hosts {
                 return Err(reason);
             }
         }
-        Ok((off.into_iter().collect(), digest(&bytes)))
+        Ok(Batch {
+            before,
+            after: next.ids,
+            hash: digest(&bytes),
+        })
+    }
+
+    pub fn conflicts(&self, config: &Config, set: &Set) -> Result<(Vec<String>, String)> {
+        let batch = self.batch(config, std::slice::from_ref(&set.id), &[])?;
+        Ok((batch.removed().cloned().collect(), batch.hash))
+    }
+
+    pub fn commit_batch(&self, config: &Config, batch: &Batch) -> Result<()> {
+        self.update(config, None, Some(batch))
     }
 
     pub fn replace(&self, config: &Config, id: &str, off: &[String], hash: &str) -> Result<()> {
-        self.update(config, Some((id, true)), Some((off, hash)))
+        let batch = self.batch(config, &[id.into()], &[])?;
+        if batch.hash != hash || !batch.removed().eq(off.iter()) {
+            return Err(DAMAGED.into());
+        }
+        self.commit_batch(config, &batch)
     }
 
     // 해제와 적용을 한 번의 관리 구간 교체로 처리한다.
@@ -303,29 +339,31 @@ impl Hosts {
         &self,
         config: &Config,
         request: Option<(&str, bool)>,
-        replacement: Option<(&[String], &str)>,
+        replacement: Option<&Batch>,
     ) -> Result<()> {
         let (state, before) = self.inspect()?;
         let current = state.observed(&before).clone();
         let (mut range, _) = current.locate(config, &before)?;
         let mut next = current.clone();
-        if let Some((off, hash)) = replacement {
+        if let Some(batch) = replacement {
             if state.verify
                 || state.pending.is_some()
-                || digest(&before) != hash
-                || !off.iter().all(|id| next.ids.remove(id))
+                || digest(&before) != batch.hash
+                || current.ids != batch.before
             {
                 return Err("Hosts 상태가 바뀌었습니다. 다시 확인하세요.".into());
             }
-        }
-        match request {
-            Some((id, true)) => {
-                next.ids.insert(id.into());
+            next.ids.clone_from(&batch.after);
+        } else {
+            match request {
+                Some((id, true)) => {
+                    next.ids.insert(id.into());
+                }
+                Some((id, false)) => {
+                    next.ids.remove(id);
+                }
+                None => next.ids.clear(),
             }
-            Some((id, false)) => {
-                next.ids.remove(id);
-            }
-            None => next.ids.clear(),
         }
         if next.ids.is_empty() {
             // 뒤에 새 수동 항목이 생겼다면 두 사용자 줄을 붙이지 않는다.

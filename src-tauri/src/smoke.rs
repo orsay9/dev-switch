@@ -88,6 +88,9 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             assert!(!panel.is_visible().unwrap() && panel_presented(&panel, false));
             if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "restart" {
                 wait(&editor,"Array.from(document.querySelectorAll('.open-set .name'),n=>n.textContent).join('|')==='Local API|Session|VIP|Vault|Copy' && document.querySelector('#count').textContent==='1개 켜짐'");
+                for window in [&editor, &panel] {
+                    wait(window, "!document.querySelector('.profile-apply[aria-current=true]') && Array.from(document.querySelectorAll('.profile-line .name'),n=>n.textContent).join('|')==='QA|Local' && document.querySelector('.profile-line .profile-dot').style.backgroundColor==='rgb(255, 255, 255)'");
+                }
                 click(&editor, ".set-line:last-child .open-set");
                 wait(
                     &editor,
@@ -214,8 +217,12 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             eval(&editor,"document.querySelector('.title input').value='Local API';document.querySelector('select').value='hosts';document.querySelector('select').dispatchEvent(new Event('change'));document.querySelector('textarea').value='127.0.0.1 smoke.test';true");
             click(&editor, ".primary");
             wait(&editor, "document.querySelectorAll('.pick').length===2");
-            click(&editor, ".title .toggle");
+            check_immediate_toggle(&editor, ".title .toggle", ".actions");
             wait(&editor, "document.querySelector('fieldset').disabled");
+            wait(
+                &editor,
+                "document.querySelector('.actions').getBoundingClientRect().top===window.actionTop",
+            );
             assert!(std::fs::read_to_string(&file)
                 .unwrap()
                 .contains("smoke.test"));
@@ -337,16 +344,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             click(&editor, "#home");
             assert!(!panel.is_visible().unwrap() && panel_presented(&panel, false));
             click(&editor, ".reorder");
-            eval(
-                &editor,
-                r#"(() => {
-              const list = document.querySelectorAll('.set-line');
-              const dataTransfer = new DataTransfer();
-              for (const [index, type] of [[0,'dragstart'],[1,'dragover'],[1,'drop']])
-                list[index].dispatchEvent(new DragEvent(type,{dataTransfer,bubbles:true,cancelable:true}));
-              return true;
-            })()"#,
-            );
+            drag_first_to_second(&editor, ".set-line");
             wait(&editor,"document.querySelector('.pick .name')?.textContent==='Local API' && !document.querySelector('main').inert");
             wait(&panel,"document.querySelector('nav .name')?.textContent==='Local API' && document.querySelectorAll('.toggle')[1].getAttribute('aria-checked')==='true'");
 
@@ -356,7 +354,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.querySelectorAll('nav .name')[2]?.textContent==='VIP'",
             );
             click(&editor, ".reorder");
-            click(&editor, ".list-heading button:last-child");
+            click(&editor, ".list-tools button:last-child");
             click(&editor, "dialog .danger");
             wait(
                 &panel,
@@ -364,7 +362,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             );
             println!("PASS: dashboard filters, ordering, edits, disable all and Escape");
             check_copy_import(&editor, &panel);
-            check_interrupted(&dir.join("session"), &editor, &panel);
+            check_profiles(&dir.join("session"), &editor, &panel);
 
             tray_click(&panel, true);
             click(&panel, ".toggle[aria-label=\"Local API\"]");
@@ -521,6 +519,18 @@ fn wait(window: &WebviewWindow, js: &str) {
         thread::sleep(Duration::from_millis(100));
     }
 }
+fn drag_first_to_second(editor: &WebviewWindow, selector: &str) {
+    let script = r#"(() => {
+        const list = document.querySelectorAll('ROW');
+        if (!list[0].draggable || !list[1].draggable) return false;
+        const dataTransfer = new DataTransfer();
+        for (const [index, type] of [[0,'dragstart'],[1,'dragover'],[1,'drop']])
+            list[index].dispatchEvent(new DragEvent(type,{dataTransfer,bubbles:true,cancelable:true}));
+        return true;
+    })()"#;
+    assert_eq!(eval(editor, &script.replace("ROW", selector)), "true");
+}
+
 fn click(window: &WebviewWindow, selector: &str) {
     // 두 창의 갱신 순서는 정해져 있지 않다. 대상 행이 렌더링된 뒤 한 번만 클릭한다.
     wait(
@@ -658,6 +668,24 @@ pub fn mock_authorization(dir: &std::path::Path) -> crate::config::Result<()> {
     Err("인증 취소".into())
 }
 
+fn check_immediate_toggle(window: &WebviewWindow, selector: &str, buttons: &str) {
+    wait(window, "!document.querySelector('main').inert");
+    let js = r#"(()=>{
+        const control=document.querySelector('CONTROL');
+        const bar=document.querySelector('BUTTONS');
+        window.actionTop=bar.getBoundingClientRect().top;
+        control.click();
+        return control.getAttribute('aria-checked')==='true'
+            && !document.querySelector('output').textContent
+            && bar.getBoundingClientRect().top===window.actionTop
+            && (matchMedia('(prefers-reduced-motion: reduce)').matches ||
+                control.querySelector('span').getAnimations().length>0);
+    })()"#
+        .replace("CONTROL", selector)
+        .replace("BUTTONS", buttons);
+    assert_eq!(eval(window, &js), "true", "immediate switch feedback");
+}
+
 fn check_authorization_wait(
     dir: &std::path::Path,
     editor: &WebviewWindow,
@@ -669,7 +697,7 @@ fn check_authorization_wait(
     let before = std::fs::read(dir.join("mock-hosts")).unwrap();
     let hold = dir.join("hold-auth");
     std::fs::write(&hold, "").unwrap();
-    click(panel, ".toggle[aria-label=\"Local API\"]");
+    check_immediate_toggle(panel, ".toggle[aria-label=\"Local API\"]", "footer");
     let start = Instant::now();
     while !dir.join("auth-started").is_file() {
         assert!(
@@ -715,6 +743,8 @@ fn check_authorization_wait(
     std::fs::remove_file(hold).unwrap();
     wait(editor, "window.queued===true");
     wait(panel, "!document.querySelector('main').inert && document.querySelector('output').textContent.includes('변경 실패')");
+    wait(panel, "document.querySelector('.toggle[aria-label=\"Local API\"]').getAttribute('aria-checked')==='false' && document.querySelector('footer').getBoundingClientRect().top===window.actionTop");
+    println!("PASS: immediate animated switches, error rollback and stable action bars");
     assert_eq!(std::fs::read(dir.join("mock-hosts")).unwrap(), before);
     println!("PASS: mock auth, 4 TCP round trips {tcp:?}, 32 snapshot replies in two windows {probes:?}, busy quit, cancellation and queued change");
 }
@@ -880,6 +910,9 @@ fn check_interrupted(path: &std::path::Path, editor: &WebviewWindow, panel: &Web
             "document.querySelectorAll('nav .state.warning').length===2",
         );
     }
+    for window in [editor, panel] {
+        wait(window,"document.querySelectorAll('.profile-line.attention small.warning').length===2 && document.querySelector('.profile-line small').textContent.includes('확인 필요') && document.querySelector('.profile-line .profile-dot').style.backgroundColor==='rgb(255, 255, 255)'");
+    }
     check_tray(editor, "확인 필요 2건 · 0개 켜짐");
     click(editor, "nav .block:last-child .pick");
     wait(
@@ -1014,4 +1047,224 @@ fn check_plain_editor(editor: &WebviewWindow, panel: &WebviewWindow) {
         "PASS: skipped blank new rows, retained empty values and masked drafts, stable eye toggle"
     );
     println!("PASS: plain choice, hidden snapshots, manager-only reveal, rename and value edit");
+}
+
+fn check_profile_group(editor: &WebviewWindow, panel: &WebviewWindow) {
+    wait(
+        panel,
+        r#"(() => {
+        const group = document.querySelector('.profile-group');
+        const header = group.querySelector('summary');
+        const first = group.querySelector('.profile-line');
+        const gap = first.getBoundingClientRect().top - header.getBoundingClientRect().bottom;
+        return group.open && group.nextElementSibling.matches('.nav-meta')
+            && Math.abs(gap) <= 2
+            && document.querySelector('.profile-apply[aria-current=true] .profile-action').textContent==='끄기';
+    })()"#,
+    );
+    click(panel, ".profile-group summary");
+    // WebKit은 접힌 details 내부 행의 이전 높이를 반환할 수 있어 실제 그룹과 세트 위치를 비교한다.
+    wait(
+        panel,
+        r#"(() => {
+        const group = document.querySelector('.profile-group');
+        const header = group.querySelector('summary');
+        return !group.open && group.querySelector('.collapsed-name')?.textContent==='QA'
+            && group.clientHeight===header.offsetHeight
+            && group.nextElementSibling.getBoundingClientRect().top - header.getBoundingClientRect().bottom < 10;
+    })()"#,
+    );
+    tray_click(panel, false);
+    tray_click(panel, true);
+    click(panel, ".toggle[aria-label=Copy]");
+    wait(panel, "!document.querySelector('.profile-group').open && document.querySelector('#count').textContent==='1개 켜짐'");
+    click(panel, ".profile-group summary");
+    wait(
+        panel,
+        "document.querySelector('.profile-line small')?.textContent==='일부 적용 · 1/2'",
+    );
+    click(panel, ".profile-apply");
+    wait(
+        panel,
+        "document.querySelector('#count').textContent==='2개 켜짐'",
+    );
+    click(panel, ".profile-apply");
+    for window in [editor, panel] {
+        wait(window, "document.querySelector('#count').textContent==='0개 켜짐' && !document.querySelector('.profile-apply[aria-current=true]')");
+    }
+    // 직접 켠 구성 세트는 프로필을 꺼도 유지한다.
+    click(panel, ".toggle[aria-label=Copy]");
+    click(panel, ".profile-apply");
+    wait(
+        panel,
+        "document.querySelector('#count').textContent==='2개 켜짐'",
+    );
+    click(panel, ".profile-apply");
+    wait(panel,"document.querySelector('#count').textContent==='1개 켜짐' && document.querySelector('.toggle[aria-label=Copy]').getAttribute('aria-checked')==='true'");
+    click(panel, "#off");
+    wait(panel,"document.querySelector('#count').textContent==='0개 켜짐' && document.querySelector('output').textContent==='모두 껐습니다.'");
+    wait(panel, "document.querySelector('output').textContent===''");
+    println!("PASS: profile drag, group layout and collapse, partial apply, profile off in both windows, independent sets and toast timeout");
+}
+
+fn check_profiles(dir: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) {
+    wait(panel,"!document.querySelector('.profile-group') && document.querySelector('.nav-meta span').textContent==='세트'");
+    for (name, member, color) in [("Local", 2, "000000"), ("QA", 4, "fFffFf")] {
+        click(editor, ".new-profile");
+        wait(editor,"document.querySelectorAll('.members input').length===4 && document.querySelectorAll('.swatches button').length===8");
+        for n in 1..=8 {
+            click(editor, &format!(".swatches button:nth-child({n})"));
+            wait(editor,"document.querySelectorAll('.swatches button[aria-pressed=true]').length===1 && document.querySelector('[aria-label=HEX]').value.length===7");
+        }
+        click(editor, ".color-fields button");
+        wait(
+            editor,
+            "document.querySelector('[aria-label=HEX]').value===''",
+        );
+        eval(
+            editor,
+            &format!("document.querySelector('.profile-name').value='{name}';true"),
+        );
+        click(editor, ".members label:first-child input");
+        click(editor, &format!(".members label:nth-child({member}) input"));
+        let fill = |channel: &str, value: &str| {
+            eval(editor,&format!("(()=>{{let f=document.querySelector('[aria-label={channel}]');f.value='{value}';f.dispatchEvent(new Event('input',{{bubbles:true}}));return true;}})()"));
+        };
+        fill("HEX", "00");
+        wait(
+            editor,
+            "document.querySelector('.profile-editor .primary').disabled",
+        );
+        fill("HEX", "00ff00");
+        wait(
+            editor,
+            "document.querySelector('[aria-label=G]').value==='255'",
+        );
+        fill("R", "256");
+        wait(
+            editor,
+            "document.querySelector('.profile-editor .primary').disabled",
+        );
+        fill("R", "255");
+        wait(
+            editor,
+            "document.querySelector('[aria-label=HEX]').value==='#FFFF00'",
+        );
+        fill("HEX", color);
+        click(editor, ".profile-editor .primary");
+        wait(editor, "!document.querySelector('.profile-editor')");
+    }
+    wait(
+        editor,
+        "document.querySelectorAll('.profile-line').length===2",
+    );
+    click(editor, ".profile-reorder");
+    wait(editor, "!document.querySelector('.profile-apply') && !!document.querySelector('.profile-line .move')");
+    drag_first_to_second(editor, ".profile-line");
+    for window in [panel, editor] {
+        wait(window,"document.querySelector('.profile-line .name')?.textContent==='QA' && document.querySelector('.profile-line .profile-dot').style.backgroundColor==='rgb(255, 255, 255)' && document.querySelector('.profile-line:last-child .profile-dot').style.backgroundColor==='rgb(0, 0, 0)'");
+    }
+    click(editor, ".profile-reorder");
+    for window in [editor, panel] {
+        wait(window, "document.querySelector('.nav-meta span').textContent==='세트' && document.querySelector('#count').textContent==='0개 켜짐'");
+    }
+    click(editor, ".profile-edit");
+    click(editor, ".color-fields button");
+    click(editor, ".profile-editor .actions button:nth-last-child(2)");
+    click(editor, "dialog:not(.profile-editor) .danger");
+    wait(editor,"!document.querySelector('dialog') && document.querySelector('.profile-line .profile-dot').style.backgroundColor==='rgb(255, 255, 255)'");
+    println!(
+        "PASS: profile membership, order, palette, RGB and HEX, preview, cancel and both windows"
+    );
+    check_interrupted(dir, editor, panel);
+    wait(
+        editor,
+        "document.querySelectorAll('.profile-line:not(.attention)').length===2",
+    );
+    let hold = dir.join("hold-auth");
+    std::fs::write(&hold, "").unwrap();
+    click(editor, ".profile-line:last-child .profile-apply");
+    for window in [editor, panel] {
+        wait(window,"!!document.querySelector('.profile-line:last-child [aria-busy=true]') && !document.querySelector('.profile-apply[aria-current=true]')");
+    }
+    panel.eval(r#"window.queued=false;window.__TAURI_INTERNALS__.invoke("change",{request:{action:"disable"}}).then(()=>window.queued=true)"#).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(eval(panel, "window.queued"), "false");
+    std::fs::remove_file(hold).unwrap();
+    wait(panel, "window.queued===true");
+    wait(editor,"document.querySelector('output').textContent.includes('취소') && !document.querySelector('.profile-apply[aria-current=true]') && document.querySelector('#count').textContent==='0개 켜짐'");
+    assert!(!dir.join("switch-pending.json").exists());
+    click(editor, ".profile-line:last-child .profile-apply");
+    for window in [editor, panel] {
+        wait(window,"document.querySelector('.profile-apply[aria-current=true] .name')?.textContent==='Local' && document.querySelector('#count').textContent==='2개 켜짐'");
+    }
+    click(editor, ".profile-apply[aria-current=true]");
+    for window in [editor, panel] {
+        wait(window, "document.querySelector('#count').textContent==='0개 켜짐' && !document.querySelector('.profile-apply[aria-current=true]')");
+    }
+    click(editor, ".profile-line:last-child .profile-apply");
+    wait(
+        editor,
+        "document.querySelector('#count').textContent==='2개 켜짐'",
+    );
+    let before = std::fs::read(dir.join("mock-hosts")).unwrap();
+    click(editor, ".toggle[aria-label=Session]");
+    wait(
+        panel,
+        "document.querySelector('.profile-line:last-child small')?.textContent==='일부 적용 · 1/2'",
+    );
+    click(editor, ".toggle[aria-label=Session]");
+    wait(
+        panel,
+        "document.querySelector('.profile-line:last-child small')?.textContent==='적용됨 · 2/2'",
+    );
+    tray_click(panel, true);
+    click(panel, ".profile-apply");
+    wait(panel,"document.querySelector('.replacement li')?.textContent==='Session' && document.querySelector('.replacement strong')?.textContent==='Copy'");
+    click(panel, ".replacement button");
+    wait(panel,"!document.querySelector('dialog') && document.querySelector('.profile-apply[aria-current=true] .name')?.textContent==='Local'");
+    click(panel, ".profile-apply");
+    click(panel, ".replacement .primary");
+    for window in [editor, panel] {
+        wait(window,"document.querySelector('.profile-apply[aria-current=true] .name')?.textContent==='QA' && document.querySelector('.profile-line small')?.textContent==='적용됨 · 2/2' && document.querySelector('.profile-line:last-child small')?.textContent==='일부 적용 · 1/2'");
+    }
+    assert_eq!(std::fs::read(dir.join("mock-hosts")).unwrap(), before);
+    check_profile_group(editor, panel);
+    click(panel, "#manage");
+    wait(editor, "document.hasFocus()");
+    // 같은 구성을 가리키는 임시 프로필을 편집하고 지워도 세트가 남는다.
+    click(editor, ".new-profile");
+    eval(
+        editor,
+        "document.querySelector('.profile-name').value='Color';true",
+    );
+    click(editor, ".members label:first-child input");
+    click(editor, ".profile-editor .primary");
+    wait(
+        panel,
+        "!!document.querySelector('.profile-line:last-child .profile-dot.unset')",
+    );
+    for n in 1..=8 {
+        click(editor, ".profile-line:last-child .profile-edit");
+        let selector = format!(".swatches button:nth-child({n})");
+        click(editor, &selector);
+        let expected = eval(
+            editor,
+            &format!("document.querySelector('{selector} .profile-dot').style.backgroundColor"),
+        );
+        click(editor, ".profile-editor .primary");
+        for window in [editor, panel] {
+            wait(window,&format!("document.querySelector('.profile-line:last-child .profile-dot')?.style.backgroundColor==={expected}"));
+        }
+    }
+    click(editor, ".profile-line:last-child .profile-edit");
+    click(editor, ".profile-editor .danger");
+    click(editor, "dialog:not(.profile-editor) .danger");
+    for window in [editor, panel] {
+        wait(window,"document.querySelectorAll('.profile-line').length===2 && document.querySelectorAll('nav .block').length===5 && document.querySelector('#count').textContent==='0개 켜짐'");
+    }
+    println!(
+        "PASS: palette changes in both windows, unset, warning and deletion without deleting sets"
+    );
+    println!("PASS: profile progress, queued change, auth cancellation, manual toggle, shared Hosts, switch and selection in both windows");
 }

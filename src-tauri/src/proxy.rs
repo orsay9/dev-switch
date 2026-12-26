@@ -29,7 +29,7 @@ pub struct Plan {
     target: SocketAddr,
 }
 impl Plan {
-    fn overlaps(self, other: Self) -> bool {
+    pub(crate) fn overlaps(self, other: Self) -> bool {
         other.ip == self.ip
             || other.target.ip() == IpAddr::V4(self.ip)
             || self.target.ip() == IpAddr::V4(other.ip)
@@ -92,7 +92,7 @@ impl Manager {
         let mut off = Vec::new();
         for (id, active) in &self.active {
             if plan.overlaps(active.plan) {
-                if !valid_marker(&marker(dir, active.plan.ip))? || !self.healthy(id) {
+                if !self.verified_owner(dir, id)? {
                     return Err(UNKNOWN.into());
                 }
                 off.push(id.clone());
@@ -108,6 +108,11 @@ impl Manager {
             }
         }
         Ok(off)
+    }
+
+    pub fn verified_owner(&self, dir: &Path, id: &str) -> Result<bool> {
+        let active = self.active.get(id).ok_or(UNKNOWN)?;
+        Ok(valid_marker(&marker(dir, active.plan.ip))? && self.healthy(id))
     }
 
     pub fn contains(&self, id: &str) -> bool {
