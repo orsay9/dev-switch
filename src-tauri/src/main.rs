@@ -184,9 +184,8 @@ async fn change(
     result
 }
 
-// Synchronous Tauri commands run on the main thread for the native secure prompt.
 #[tauri::command]
-fn secret(
+async fn secret(
     app: AppHandle,
     window: tauri::WebviewWindow,
     state: State<'_, Shared>,
@@ -197,11 +196,16 @@ fn secret(
     if window.label() != "manager" {
         return Err("설정 관리에서만 가능합니다.".into());
     }
-    let result = {
-        let mut guard = state.try_lock().map_err(|_| BUSY)?;
+    // 인증 대기 중에도 조회와 중복 요청에 즉시 응답한다. AppKit 입력만 메인 스레드에서 처리한다.
+    let mut guard = Arc::clone(state.inner())
+        .try_lock_owned()
+        .map_err(|_| BUSY)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let ws = guard.as_mut().map_err(|e| e.clone())?;
         ws.session.secret(&id, &key, op)
-    };
+    })
+    .await
+    .map_err(|_| WORKER_ERROR)?;
     let _ = app.emit("changed", ());
     result
 }

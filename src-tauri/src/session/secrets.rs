@@ -5,6 +5,20 @@ use uuid::Uuid;
 
 const EMPTY: &str = "unregistered";
 const ERROR: &str = "Keychain 상태나 소유권을 확인하지 못했습니다. 항목과 접근 권한을 확인하세요.";
+const CHANGED: &str =
+    "확인 중 설정이나 Keychain 항목이 바뀌었습니다. 상태를 확인하고 다시 시도하세요.";
+
+// 대화상자가 열린 사이 다른 프로세스에서 설정을 변경했는지 쓰기 직전에 확인한다.
+struct SavedConfig<'a> {
+    path: &'a std::path::Path,
+    expected: &'a Config,
+}
+
+impl SavedConfig<'_> {
+    fn unchanged(&self) -> bool {
+        Config::read(self.path).is_ok_and(|current| &current == self.expected)
+    }
+}
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -53,28 +67,62 @@ pub(super) struct Vault {
     pub(super) items: BTreeMap<String, usize>,
     #[cfg(any(test, feature = "smoke"))]
     pub(super) denied: bool,
+    #[cfg(test)]
+    pub(super) auth_error: Option<i32>,
 }
 impl Vault {
     #[cfg(not(any(test, feature = "smoke")))]
-    fn run(&self, op: Operation, account: &str, key: &str, name: &str) -> Result<bool> {
-        use std::ffi::{c_char, CString};
+    fn run(
+        &self,
+        op: Operation,
+        account: &str,
+        key: &str,
+        name: &str,
+        config: Option<&SavedConfig<'_>>,
+    ) -> Result<bool> {
+        use std::ffi::{c_char, c_void, CString};
         unsafe extern "C" {
             fn ds_keychain(
                 op: i32,
                 account: *const c_char,
                 key: *const c_char,
                 name: *const c_char,
+                unchanged: unsafe extern "C" fn(*const c_void) -> bool,
+                config: *const c_void,
             ) -> i32;
+        }
+        unsafe extern "C" fn unchanged(ptr: *const c_void) -> bool {
+            // SAFETY: ds_keychain only calls back synchronously on the caller's thread.
+            unsafe { ptr.cast::<SavedConfig<'_>>().as_ref() }.is_some_and(SavedConfig::unchanged)
         }
         let account = CString::new(account).map_err(|_| ERROR)?;
         let key = CString::new(key).map_err(|_| ERROR)?;
         let name = CString::new(name).map_err(|_| ERROR)?;
-        // All NUL-terminated strings live until the synchronous call returns.
-        match unsafe { ds_keychain(op as i32, account.as_ptr(), key.as_ptr(), name.as_ptr()) } {
+        let ptr = config.map_or(std::ptr::null(), |c| std::ptr::from_ref(c).cast());
+        // SAFETY: All borrowed strings and the config remain live until the call returns.
+        let status = unsafe {
+            ds_keychain(
+                op as i32,
+                account.as_ptr(),
+                key.as_ptr(),
+                name.as_ptr(),
+                unchanged,
+                ptr,
+            )
+        };
+        Self::result(status)
+    }
+
+    #[cfg(any(test, not(feature = "smoke")))]
+    fn result(status: i32) -> Result<bool> {
+        match status {
             0 => Ok(false),
             1 => Ok(true),
             -2 => Err("취소했습니다.".into()),
             -3 => Err("비밀값은 1~4096바이트로 입력하세요.".into()),
+            -4 => Err("Mac 본인 인증을 사용할 수 없습니다. 변경하지 않았습니다.".into()),
+            -5 => Err("Mac 본인 인증에 실패했습니다. 변경하지 않았습니다.".into()),
+            -6 => Err(CHANGED.into()),
             _ => Err(ERROR.into()),
         }
     }
@@ -98,14 +146,34 @@ impl Vault {
             Ok(self.items.contains_key(account))
         }
         #[cfg(not(any(test, feature = "smoke")))]
-        self.run(Operation::Status, account, key, "")
+        self.run(Operation::Status, account, key, "", None)
     }
 
-    fn apply(&mut self, op: Operation, account: &str, key: &str, name: &str) -> Result<()> {
+    fn apply(
+        &mut self,
+        op: Operation,
+        account: &str,
+        key: &str,
+        name: &str,
+        config: &SavedConfig<'_>,
+    ) -> Result<()> {
         #[cfg(any(test, feature = "smoke"))]
         {
             let _ = name;
             let found = self.status(account, key)?;
+            if matches!(op, Operation::Replace | Operation::Remove) {
+                #[cfg(test)]
+                if let Some(error) = self.auth_error {
+                    Self::result(error)?;
+                }
+                #[cfg(feature = "smoke")]
+                if let Some(dir) = std::env::var_os("DEVSWITCH_SMOKE_DIR") {
+                    crate::smoke::mock_authorization(&std::path::PathBuf::from(dir))?;
+                }
+            }
+            if !config.unchanged() {
+                return Err(CHANGED.into());
+            }
             match op {
                 Operation::Add if !found => {
                     self.items.insert(account.into(), 1);
@@ -118,7 +186,7 @@ impl Vault {
             }
         }
         #[cfg(not(any(test, feature = "smoke")))]
-        if self.run(op, account, key, name)? != (op != Operation::Remove) {
+        if self.run(op, account, key, name, Some(config))? != (op != Operation::Remove) {
             return Err(ERROR.into());
         }
         Ok(())
@@ -253,7 +321,11 @@ impl<E: Environment> Session<E> {
             self.save_ref(id, key, &reference)?;
         }
         let address = account(id, key, &reference)?;
-        if let Err(error) = self.vault.apply(op, &address, key, &name) {
+        let saved = SavedConfig {
+            path: &self.path.join("config.json"),
+            expected: &self.config,
+        };
+        if let Err(error) = self.vault.apply(op, &address, key, &name, &saved) {
             // If creation failed ambiguously, retain the address unless absence is confirmed.
             if fresh && self.vault.status(&address, key) == Ok(false) {
                 self.save_ref(id, key, EMPTY)?;
