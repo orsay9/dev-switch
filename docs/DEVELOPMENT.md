@@ -69,17 +69,27 @@ APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app --features smoke -
 
 설치 없이 일반 앱을 실행하려면 `open src-tauri/target/release/bundle/macos/DevSwitch.app`을 사용한다. 기존 앱을 교체할 때는 `ditto`가 이전 파일과 새 파일을 섞지 않도록 기존 앱 번들을 먼저 다른 폴더로 옮긴다. 종료로 중단된 Proxy는 새 앱에서 다시 켠다.
 
-Apple Silicon에서 배포 파일을 확인한다.
+Apple Silicon에서 배포할 DMG와 체크섬을 준비한다. 다운로드한 폴더에서 바로 검증할 수 있도록 최종 파일명으로 체크섬을 생성한다.
 
 ```sh
-npm run package:mac
-version=$(node -p "require('./package.json').version")
-dmg="src-tauri/target/release/bundle/dmg/DevSwitch_${version}_aarch64.dmg"
-hdiutil verify "$dmg"
-shasum -a 256 "$dmg"
+(
+  set -e
+  npm run package:mac
+  version=$(node -p "require('./package.json').version")
+  dmg="DevSwitch-v${version}-macos-arm64.dmg"
+  out=$(mktemp -d)
+  cp "src-tauri/target/release/bundle/dmg/DevSwitch_${version}_aarch64.dmg" "$out/$dmg"
+  cd "$out"
+  hdiutil verify "$dmg"
+  shasum -a 256 "$dmg" > "$dmg.sha256"
+  shasum -a 256 -c "$dmg.sha256"
+  pwd
+)
 ```
 
-DMG를 읽기 전용으로 열어 일반 앱과 응용 프로그램 바로가기를 확인한다. 앱의 버전·식별자·아키텍처·서명을 빌드 결과와 대조한 뒤 분리한다. GitHub Release에는 해당 DMG 한 개만 첨부한다. SHA-256과 서명·공증 상태는 본문에 적는다. [GitHub가 자동 제공하는 소스 압축본](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)은 남는다.
+DMG를 읽기 전용으로 열어 일반 앱과 응용 프로그램 바로가기를 확인한다. 앱의 버전·식별자·아키텍처·서명을 빌드 결과와 대조한 뒤 분리한다.
+
+GitHub Release에는 위에서 출력한 폴더의 **DMG와 `.dmg.sha256` 두 파일**을 첨부한다. 본문에는 두 파일의 링크, 실제 파일명을 넣은 `shasum -a 256 -c` 명령과 서명·공증 상태를 적는다. 게시 후 두 파일을 같은 폴더에 다시 내려받아 안내한 명령으로 `OK`를 확인한다. 별도 앱 ZIP은 올리지 않는다.
 
 ad-hoc 서명 검증은 [Gatekeeper](https://support.apple.com/guide/security/gatekeeper-and-runtime-protection-sec5599b66df/web)가 다운로드한 앱의 개발자를 확인하는 절차와 별개다. 다른 Mac에도 배포하면서 미확인 개발자 경고를 줄이려면 [Developer ID Application 서명과 Apple 공증](https://v2.tauri.app/distribute/sign/macos/)을 준비하고 ad-hoc 서명을 지정하는 위 명령을 변경해야 한다. 첫 실행 확인이나 Hosts·Proxy 관리자 인증은 여전히 나타날 수 있다.
 
