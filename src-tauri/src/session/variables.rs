@@ -1,3 +1,4 @@
+use super::replacement::Baseline;
 use super::*;
 
 pub(super) fn read_journal(dir: &std::path::Path) -> Result<Journal> {
@@ -70,24 +71,32 @@ impl<E: Environment> Session<E> {
         Ok(())
     }
 
-    pub(super) fn enable(&mut self, id: &str) -> Result<()> {
+    pub(super) fn verify_variables(&self, id: &str, session: &str) -> Result<()> {
+        let records = self.journal.get(id).ok_or("적용 기록을 확인하세요.")?;
+        if records.len() != plain_variables(self.find(id)?)?.len() {
+            return Err("일부만 적용된 세트를 먼저 복원하세요.".into());
+        }
+        for (key, r) in records {
+            if !r.confirmed
+                || r.session != session
+                || self.env.read(key)?.as_ref() != Some(&r.written)
+            {
+                return Err(format!(
+                    "{key} · 미해결 기록이 있습니다. 상태를 확인하세요."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn enable(&mut self, id: &str, expected: Option<&Baseline>) -> Result<()> {
         let session = self.env.session()?;
+        if self.journal.contains_key(id) {
+            return self.verify_variables(id, &session);
+        }
         let vars = plain_variables(self.find(id)?)?;
-        if let Some(records) = self.journal.get(id) {
-            let matches = records.len() == vars.len()
-                && records.iter().all(|(key, r)| {
-                    r.confirmed
-                        && r.session == session
-                        && self
-                            .env
-                            .read(key)
-                            .is_ok_and(|v| v.as_ref() == Some(&r.written))
-                });
-            return if matches {
-                Ok(())
-            } else {
-                Err("미해결 기록이 있습니다. 상태를 확인하세요.".into())
-            };
+        if expected.is_some_and(|e| e.session != session) {
+            return Err("로그인 세션이 변경됐습니다.".into());
         }
         let mut plan = Vec::new();
         for (key, value) in vars {
@@ -105,52 +114,13 @@ impl<E: Environment> Session<E> {
             if before.as_ref().is_some_and(|s| !s.is_empty()) {
                 return Err(format!("{key} · 기존 값 보호를 위해 덮어쓰지 않았습니다."));
             }
+            if expected.is_some_and(|e| !e.matches(&key, &before)) {
+                return Err(format!("{key} 외부 변경"));
+            }
             plan.push((key, value, before));
         }
         for (key, value, before) in plan {
-            let mut command_succeeded = false;
-            let mut apply = || -> Result<()> {
-                self.journal.entry(id.into()).or_default().insert(
-                    key.clone(),
-                    Record {
-                        session: session.clone(),
-                        empty: before.is_some(),
-                        confirmed: false,
-                        written: value.clone(),
-                    },
-                );
-                self.persist()?;
-                if self.env.read(&key)? != before {
-                    return Err(format!("{key} 외부 변경"));
-                }
-                self.env.write(&key, Some(&value))?;
-                command_succeeded = true;
-                if self.env.read(&key)?.as_ref() != Some(&value) {
-                    return Err(format!("{key} 적용 미확인"));
-                }
-                self.journal
-                    .get_mut(id)
-                    .unwrap()
-                    .get_mut(&key)
-                    .unwrap()
-                    .confirmed = true;
-                self.persist()
-            };
-            if let Err(reason) = apply() {
-                // 명령 실패 시 쓰지 않은 키는 복원 대상에서 제외한다.
-                if let Ok(now) = self.env.read(&key) {
-                    if now == before {
-                        self.remove(id, &key);
-                    } else if command_succeeded && now.as_ref() == Some(&value) {
-                        // 첫 검증 조회만 실패했다면, 재조회로 소유가 확인된 키도 복원한다.
-                        self.journal
-                            .get_mut(id)
-                            .unwrap()
-                            .get_mut(&key)
-                            .unwrap()
-                            .confirmed = true;
-                    }
-                }
+            if let Err(reason) = self.apply_one(id, &session, &key, &value, before) {
                 let outcome = if self.restore(id).is_ok() && self.persist().is_ok() {
                     "이전 상태 확인 완료"
                 } else {
@@ -158,6 +128,62 @@ impl<E: Environment> Session<E> {
                 };
                 return Err(format!("{key} 적용 실패 · {reason} · {outcome}"));
             }
+        }
+        Ok(())
+    }
+
+    fn apply_one(
+        &mut self,
+        id: &str,
+        session: &str,
+        key: &str,
+        value: &str,
+        before: Option<String>,
+    ) -> Result<()> {
+        let mut command_succeeded = false;
+        let mut apply = || -> Result<()> {
+            self.journal.entry(id.into()).or_default().insert(
+                key.to_owned(),
+                Record {
+                    session: session.to_owned(),
+                    empty: before.is_some(),
+                    confirmed: false,
+                    written: value.to_owned(),
+                },
+            );
+            self.persist()?;
+            if self.env.read(key)? != before {
+                return Err(format!("{key} 외부 변경"));
+            }
+            self.env.write(key, Some(value))?;
+            command_succeeded = true;
+            if self.env.read(key)?.as_deref() != Some(value) {
+                return Err(format!("{key} 적용 미확인"));
+            }
+            self.journal
+                .get_mut(id)
+                .unwrap()
+                .get_mut(key)
+                .unwrap()
+                .confirmed = true;
+            self.persist()
+        };
+        if let Err(reason) = apply() {
+            // 명령 실패 시 쓰지 않은 키는 복원 대상에서 제외한다.
+            if let Ok(now) = self.env.read(key) {
+                if now == before {
+                    self.remove(id, key);
+                } else if command_succeeded && now.as_deref() == Some(value) {
+                    // 첫 검증 조회만 실패했다면, 재조회로 소유가 확인된 키도 복원한다.
+                    self.journal
+                        .get_mut(id)
+                        .unwrap()
+                        .get_mut(key)
+                        .unwrap()
+                        .confirmed = true;
+                }
+            }
+            return Err(reason);
         }
         Ok(())
     }
@@ -237,6 +263,71 @@ impl<E: Environment> Session<E> {
             return Err(e);
         }
         self.errors.remove(id);
+        Ok(())
+    }
+}
+
+impl<E: Environment> Session<E> {
+    pub(super) fn variable_conflicts(&self, set: &Set) -> Result<(Vec<String>, Baseline)> {
+        self.check_journal()?;
+        if self.journal.contains_key(&set.id) {
+            return Err("이미 적용했거나 미해결 기록이 있습니다.".into());
+        }
+        let vars = plain_variables(set)?;
+        let mut off = Vec::new();
+        let mut base = Baseline {
+            session: self.env.session()?,
+            empty: BTreeMap::new(),
+        };
+        for (id, records) in &self.journal {
+            if !records.keys().any(|key| vars.contains_key(key)) {
+                continue;
+            }
+            self.verify_variables(id, &base.session)?;
+            for (key, r) in records {
+                base.empty.insert(key.clone(), r.empty);
+            }
+            off.push(id.clone());
+        }
+        for key in vars.keys() {
+            if !base.empty.contains_key(key) {
+                let value = self.env.read(key)?;
+                if value.as_ref().is_some_and(|v| !v.is_empty()) {
+                    return Err(format!("{key} · 기존 값 보호를 위해 덮어쓰지 않았습니다."));
+                }
+                base.empty.insert(key.clone(), value.is_some());
+            }
+        }
+        Ok((off, base))
+    }
+
+    // 해제에 성공해 기록이 사라진 키만 되돌린다. 같은 세트에서 일부만 해제된 경우도 포함한다.
+    pub(super) fn reapply_variables(&mut self, id: &str, base: &Baseline) -> Result<()> {
+        if self.env.session()? != base.session {
+            return Err("로그인 세션 변경".into());
+        }
+        for (key, value) in plain_variables(self.find(id)?)? {
+            if self
+                .journal
+                .values()
+                .any(|records| records.contains_key(&key))
+            {
+                continue;
+            }
+            let Ok(before) = self.env.read(&key) else {
+                continue;
+            };
+            if !base.matches(&key, &before) {
+                continue;
+            }
+            self.check_journal()?;
+            if self
+                .apply_one(id, &base.session, &key, &value, before)
+                .is_err()
+            {
+                self.persist()?;
+            }
+        }
         Ok(())
     }
 }

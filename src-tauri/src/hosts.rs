@@ -262,10 +262,62 @@ impl Hosts {
         })
     }
     pub fn change(&self, config: &Config, request: Option<(&str, bool)>) -> Result<()> {
+        self.update(config, request, None)
+    }
+
+    pub fn conflicts(&self, config: &Config, set: &Set) -> Result<(Vec<String>, String)> {
+        let (state, bytes) = self.inspect()?;
+        if state.verify || state.pending.is_some() {
+            return Err(VERIFY.into());
+        }
+        let (range, owners) = state.current.locate(config, &bytes)?;
+        let mut next = state.current;
+        let mut off = BTreeSet::new();
+        for name in set.host_aliases()?.keys() {
+            if let Some(owner) = owners.get(name) {
+                if owner.id != set.id {
+                    off.insert(owner.id.clone());
+                    next.ids.remove(&owner.id);
+                }
+            }
+        }
+        next.ids.insert(set.id.clone());
+        let (_, proposed) = next.render(config)?;
+        for names in [&owners, &proposed] {
+            if let Some(reason) = manual_conflicts(&bytes, range.clone(), names)
+                .into_values()
+                .next()
+            {
+                return Err(reason);
+            }
+        }
+        Ok((off.into_iter().collect(), digest(&bytes)))
+    }
+
+    pub fn replace(&self, config: &Config, id: &str, off: &[String], hash: &str) -> Result<()> {
+        self.update(config, Some((id, true)), Some((off, hash)))
+    }
+
+    // 해제와 적용을 한 번의 관리 구간 교체로 처리한다.
+    fn update(
+        &self,
+        config: &Config,
+        request: Option<(&str, bool)>,
+        replacement: Option<(&[String], &str)>,
+    ) -> Result<()> {
         let (state, before) = self.inspect()?;
         let current = state.observed(&before).clone();
         let (mut range, _) = current.locate(config, &before)?;
         let mut next = current.clone();
+        if let Some((off, hash)) = replacement {
+            if state.verify
+                || state.pending.is_some()
+                || digest(&before) != hash
+                || !off.iter().all(|id| next.ids.remove(id))
+            {
+                return Err("Hosts 상태가 바뀌었습니다. 다시 확인하세요.".into());
+            }
+        }
         match request {
             Some((id, true)) => {
                 next.ids.insert(id.into());

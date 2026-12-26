@@ -2,11 +2,14 @@ use super::*;
 use crate::{config::Variable, environment::Launchctl};
 use std::{cell::RefCell, process::Command, rc::Rc};
 
+mod replacement;
+
 #[derive(Clone, Default)]
 struct Fake {
     values: Rc<RefCell<BTreeMap<String, String>>>,
     session: u32,
     fail: Option<String>,
+    external_on_failure: Option<String>,
     fail_after_write: std::cell::Cell<bool>,
     fail_read: std::cell::Cell<bool>,
 }
@@ -22,6 +25,11 @@ impl Environment for Fake {
     }
     fn write(&self, key: &str, value: Option<&str>) -> Result<()> {
         if self.fail.as_deref() == Some(key) {
+            if let Some(other) = &self.external_on_failure {
+                self.values
+                    .borrow_mut()
+                    .insert(other.clone(), "outside".into());
+            }
             return Err("모의 실패".into());
         }
         let mut data = self.values.borrow_mut();
@@ -742,7 +750,7 @@ fn proxy_forwards_and_restores_with_fake_alias() {
     };
     for set in [
         draft("vip", "192.0.2.1", address.port()),
-        draft("same", "192.0.2.1", 3307),
+        draft("same", "192.0.2.1", address.port()),
         draft("low", "192.0.2.2", 80),
     ] {
         s.edit("".into(), Some(set)).unwrap();
@@ -776,6 +784,12 @@ fn proxy_forwards_and_restores_with_fake_alias() {
     let mut data = [0; 5];
     client.read_exact(&mut data).unwrap();
     assert_eq!(&data, b"hello");
+    let token = s.activate("same").unwrap().unwrap().token;
+    s.replace(token).unwrap();
+    assert!(s.proxies.healthy("same") && !s.proxies.contains("vip"));
+    let token = s.activate("vip").unwrap().unwrap().token;
+    s.replace(token).unwrap();
+    assert!(s.proxies.healthy("vip"));
     s.disable_all().unwrap();
     assert!(!marker.exists() && !s.has_records());
     client.write_all(b"still").unwrap();
@@ -1217,7 +1231,11 @@ fn proxy_chain_is_rejected_in_both_orders_and_non_ipv4_stays_inactive() {
     for (on, blocked) in [("first", "second"), ("second", "first")] {
         s.switch(on, true).unwrap();
         assert!(s.switch(blocked, true).unwrap_err().contains("연쇄"));
-        s.switch(on, false).unwrap();
+        let proposal = s.activate(blocked).unwrap().unwrap();
+        assert!(s.proxies.healthy(on));
+        s.replace(proposal.token).unwrap();
+        assert!(!s.proxies.contains(on) && s.proxies.healthy(blocked));
+        s.switch(blocked, false).unwrap();
         assert!(!s.has_records());
     }
 }

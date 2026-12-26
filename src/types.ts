@@ -18,6 +18,7 @@ export type Row = {
   editLocked?: boolean;
   switchable?: boolean;
   attention: boolean;
+  interrupted?: string;
   message: string | null;
 };
 

@@ -364,6 +364,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             );
             println!("PASS: dashboard filters, ordering, edits, disable all and Escape");
             check_copy_import(&editor, &panel);
+            check_interrupted(&dir.join("session"), &editor, &panel);
 
             tray_click(&panel, true);
             click(&panel, ".toggle[aria-label=\"Local API\"]");
@@ -838,6 +839,23 @@ fn check_copy_import(editor: &WebviewWindow, panel: &WebviewWindow) {
     wait(editor, "document.querySelectorAll('.pick').length===5 && document.querySelector('.selected .name')?.textContent==='Copy' && document.querySelector('#count').textContent==='1개 켜짐'");
     tray_click(panel, true);
     wait(panel, "document.querySelector('.toggle[aria-label=Copy]')?.getAttribute('aria-checked')==='false' && document.querySelector('.toggle[aria-label=Session]').getAttribute('aria-checked')==='true'");
+    click(panel, ".toggle[aria-label=Copy]");
+    wait(panel, "document.querySelector('.replacement li')?.textContent==='Session' && document.querySelector('.replacement strong')?.textContent==='Copy'");
+    click(panel, "dialog button");
+    wait(panel,"!document.querySelector('dialog') && document.querySelector('.toggle[aria-label=Session]').getAttribute('aria-checked')==='true'");
+    click(panel, ".toggle[aria-label=Copy]");
+    click(panel, ".replacement .primary");
+    wait(editor, "document.querySelector('.title .toggle')?.getAttribute('aria-checked')==='true' && document.querySelector('#count').textContent==='1개 켜짐'");
+    click(panel, "#manage");
+    wait(editor, "document.hasFocus()");
+    click(editor, "#home");
+    click(editor, ".toggle[aria-label=Session]");
+    wait(editor, "document.querySelector('.replacement li')?.textContent==='Copy' && document.querySelector('.replacement strong')?.textContent==='Session'");
+    click(editor, ".replacement .primary");
+    wait(panel, "document.querySelector('.toggle[aria-label=Copy]')?.getAttribute('aria-checked')==='false' && document.querySelector('.toggle[aria-label=Session]').getAttribute('aria-checked')==='true'");
+    check_tray(editor, "1개 켜짐");
+    tray_click(panel, true);
+    println!("PASS: cancel and confirm conflicting sets in the panel, switch back in dashboard");
     click(panel, "#off");
     wait(
         panel,
@@ -847,6 +865,34 @@ fn check_copy_import(editor: &WebviewWindow, panel: &WebviewWindow) {
     wait(editor, "document.hasFocus()");
     click(editor, "#home");
     println!("PASS: active set copy, dirty draft, masked .env preview, cancel, duplicate key and separate save");
+}
+
+fn check_interrupted(path: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) {
+    let config = crate::config::Config::read(&path.join("config.json")).unwrap();
+    let id = |name: &str| &config.sets.iter().find(|s| s.name == name).unwrap().id;
+    let log = path.join("switch-pending.json");
+    let record = serde_json::json!({"token":"smoke","on":id("Copy"),"off":[id("Session")]});
+    std::fs::write(&log, record.to_string()).unwrap();
+    for window in [editor, panel] {
+        eval(window, "window.dispatchEvent(new Event('focus'));true");
+        wait(
+            window,
+            "document.querySelectorAll('nav .state.warning').length===2",
+        );
+    }
+    check_tray(editor, "확인 필요 2건 · 0개 켜짐");
+    click(editor, "nav .block:last-child .pick");
+    wait(
+        editor,
+        "document.querySelector('.testing .warning')?.textContent.includes('전환 중단')",
+    );
+    click(editor, ".testing button");
+    click(editor, "dialog .danger");
+    wait(panel,"!document.querySelector('nav .state.warning') && document.querySelectorAll('.toggle').length===4");
+    check_tray(editor, "모두 꺼짐");
+    assert!(!log.exists());
+    click(editor, "#home");
+    println!("PASS: interrupted switch warning in both windows and acknowledgment");
 }
 
 fn check_new_variables(editor: &WebviewWindow) {

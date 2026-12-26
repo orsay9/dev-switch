@@ -1,4 +1,6 @@
 pub mod dotenv;
+mod replacement;
+pub use replacement::Proposal;
 mod snapshot;
 mod variables;
 pub use snapshot::Snapshot;
@@ -28,6 +30,7 @@ struct Record {
 type Journal = BTreeMap<String, BTreeMap<String, Record>>;
 
 pub struct Session<E> {
+    choice: Option<(String, replacement::Plan)>,
     config: Config,
     vault: secrets::Vault,
     path: PathBuf,
@@ -92,7 +95,7 @@ impl<E: Environment> Session<E> {
         let config = match Config::read(&file) {
             Ok(config) => config,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if ["recovery.json", "hosts-state.json"]
+                if ["recovery.json", "hosts-state.json", "switch-pending.json"]
                     .iter()
                     .any(|name| path.join(name).try_exists().unwrap_or(true))
                 {
@@ -137,6 +140,7 @@ impl<E: Environment> Session<E> {
             }
         }
         Ok(Self {
+            choice: None,
             hosts: crate::hosts::Hosts::open(&path)?,
             proxies,
             config,
@@ -168,6 +172,7 @@ impl<E: Environment> Session<E> {
     }
 
     pub fn move_set(&mut self, id: &str, to: &str) -> Result<()> {
+        self.choice = None;
         self.config.move_set(&self.path.join("config.json"), id, to)
     }
 
@@ -184,6 +189,10 @@ impl<E: Environment> Session<E> {
     }
 
     pub fn edit(&mut self, id: String, mut draft: Option<Set>) -> Result<()> {
+        self.choice = None;
+        if self.interrupted()?.is_some_and(|r| r.affects(&id)) {
+            return Err("전환 상태를 먼저 확인하세요.".into());
+        }
         let mut next = self.config.clone();
         let old = if id.is_empty() {
             None
@@ -250,6 +259,7 @@ impl<E: Environment> Session<E> {
     }
 
     pub fn switch(&mut self, id: &str, target: bool) -> Result<()> {
+        self.choice = None;
         if matches!(self.find(id)?.data, Data::Proxy { .. }) {
             self.errors.remove(id);
             if !target {
@@ -276,7 +286,7 @@ impl<E: Environment> Session<E> {
         let result = if is_hosts {
             self.hosts.change(&self.config, Some((id, target)))
         } else if target {
-            self.enable(id)
+            self.enable(id, None)
         } else {
             self.restore(id)
         };
@@ -304,6 +314,7 @@ impl<E: Environment> Session<E> {
     }
 
     pub fn disable_all(&mut self) -> Result<()> {
+        self.choice = None;
         let ids: Vec<_> = self.journal.keys().cloned().collect();
         let proxy_failed = self.stop_proxies().is_err()
             || !self
