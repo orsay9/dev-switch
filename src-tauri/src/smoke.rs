@@ -65,6 +65,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             wait(&editor, "!!document.querySelector('.dashboard') && !document.querySelector('#mode, fieldset')");
             assert!(editor.is_visible().unwrap() && !panel.is_visible().unwrap());
             if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "first" {
+                check_tray(&editor, "모두 꺼짐");
                 check_hosts_warning(&dir, &editor, &panel);
             }
             check_dock(&editor, true);
@@ -160,6 +161,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             wait(&editor, "document.querySelector('.pair textarea').readOnly && document.querySelector('.pair textarea').value==='changed placeholder'");
             click(&editor, ".plain-visibility");
             check_masked(&editor);
+            check_tray(&editor, "1개 켜짐");
             let recovery = dir.join("session/recovery.json");
             let original = std::fs::read(&recovery).unwrap();
             std::fs::write(&recovery, "{}").unwrap();
@@ -174,6 +176,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &panel,
                 "document.querySelector('output').textContent.includes('변경 실패')",
             );
+            check_tray(&panel, "확인 필요 1건 · 0개 켜짐");
             assert_eq!(std::fs::read(&recovery).unwrap(), b"{}");
             std::fs::write(&recovery, original).unwrap();
             tauri::Emitter::emit(&handle, "changed", ()).unwrap();
@@ -189,6 +192,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &editor,
                 "!document.querySelector('.pair textarea').readOnly",
             );
+            check_tray(&editor, "모두 꺼짐");
             println!("PASS: Mac session, save, toggle, restore (memory)");
             click(&editor, "#add");
             eval(&editor,"document.querySelector('.title input').value='Local API';document.querySelector('select').value='hosts';document.querySelector('select').dispatchEvent(new Event('change'));document.querySelector('textarea').value='127.0.0.1 smoke.test';true");
@@ -239,6 +243,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             wait(&editor, "!!document.querySelector('.register')");
             click(&editor, ".register");
             wait(&editor, "!!document.querySelector('.replace') && !document.querySelector('.testing button') && document.querySelector('details input:last-of-type').value.length===64");
+            check_tray(&editor, "모두 꺼짐");
             click(&editor, ".secret > details > summary");
             click(&editor, ".access-guide summary");
             wait(&editor, "document.querySelector('.access-guide').innerText.includes('DevSwitch · API_TOKEN')");
@@ -380,12 +385,14 @@ fn check_hosts_warning(dir: &std::path::Path, editor: &WebviewWindow, panel: &We
         panel,
         "document.querySelector('output').textContent.includes('변경 실패')",
     );
+    check_tray(panel, "확인 필요 1건 · 0개 켜짐");
     assert!(marker.exists());
     std::fs::remove_file(alias).unwrap();
     click(panel, "#off");
     for window in [editor, panel] {
         wait(window, "document.querySelector('#proxy-error').hidden");
     }
+    check_tray(panel, "모두 꺼짐");
     assert!(!marker.exists());
     println!(
         "PASS: unresolved VIP without a set, failed query and verified recovery in both windows"
@@ -397,6 +404,7 @@ fn check_hosts_warning(dir: &std::path::Path, editor: &WebviewWindow, panel: &We
         wait(window, "document.querySelector('#hosts-error:not([hidden])')?.textContent.includes('소유 기록') && !document.querySelector('.block')");
     }
     wait(editor, "document.querySelector('.stats .all strong').textContent==='0' && document.querySelector('.stats .issues strong').textContent==='1'");
+    check_tray(editor, "확인 필요 1건 · 0개 켜짐");
     click(editor, ".stats .issues");
     wait(editor, "document.querySelector('.set-list').innerText.includes('소유 기록') && !document.querySelector('.set-list .empty')");
     click(panel, "#off");
@@ -409,6 +417,7 @@ fn check_hosts_warning(dir: &std::path::Path, editor: &WebviewWindow, panel: &We
     }
     wait(editor, "document.querySelector('.stats .issues strong').textContent==='0' && !!document.querySelector('.set-list .empty')");
     click(editor, ".stats .all");
+    check_tray(editor, "모두 꺼짐");
     println!("PASS: both windows warn about an unowned Hosts block without sets");
 }
 
@@ -534,6 +543,34 @@ fn panel_presented(panel: &WebviewWindow, open: bool) -> bool {
     rx.recv_timeout(Duration::from_secs(3)).unwrap()
 }
 
+// WebView의 표시와 별개로 실제 NSStatusBarButton에 적용된 상태를 확인한다.
+fn check_tray(window: &WebviewWindow, expected: &str) {
+    let tray = window.app_handle().tray_by_id("devswitch").unwrap();
+    let start = Instant::now();
+    let expected = format!("DevSwitch · {expected}");
+    loop {
+        let tooltip = tray
+            .with_inner_tray_icon(|inner| {
+                let mtm = objc2_foundation::MainThreadMarker::new().unwrap();
+                inner
+                    .ns_status_item()?
+                    .button(mtm)?
+                    .toolTip()
+                    .map(|t| t.to_string())
+            })
+            .unwrap();
+        if tooltip.as_ref() == Some(&expected) {
+            assert!(tray.icon_is_template().unwrap());
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "tray did not reach {expected}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 // 합성 이벤트는 앱 자신의 상태 막대 창으로만 전달한다. 전역 마우스는 이동하지 않는다.
 fn tray_click(panel: &WebviewWindow, open: bool) {
     use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
@@ -652,6 +689,7 @@ fn check_authorization_wait(
     assert_eq!(eval(editor, "window.queued"), "false");
     panel.eval(r#"window.__TAURI_INTERNALS__.invoke("quit").catch(e=>window.quitBusy=String(e).includes("진행 중"))"#).unwrap();
     wait(panel, "window.quitBusy===true");
+    check_tray(panel, "1개 켜짐");
     assert!(start.elapsed() < Duration::from_secs(4));
     std::fs::remove_file(hold).unwrap();
     wait(editor, "window.queued===true");
@@ -681,6 +719,7 @@ fn check_keychain_draft(dir: &std::path::Path, editor: &WebviewWindow, panel: &W
     notify();
     wait(editor,"document.querySelector('.secret').innerText.includes('항목 없음') && !!document.querySelector('.secret .register') && !document.querySelector('.secret details')");
     assert_eq!(eval(editor, draft), "true", "lost draft on missing");
+    check_tray(editor, "확인 필요 1건 · 0개 켜짐");
     click(editor, ".secret .register");
     wait(
         editor,

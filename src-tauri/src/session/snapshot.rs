@@ -11,6 +11,34 @@ pub struct Snapshot {
     zsh_error: Option<String>,
 }
 
+impl Snapshot {
+    // 대시보드와 같은 단위로 센다. 한 세트에 경고가 여러 개여도 한 건이다.
+    pub fn counts(&self) -> (usize, usize) {
+        let mut active = 0;
+        let mut issues = [&self.hosts_error, &self.proxy_error, &self.journal_error]
+            .into_iter()
+            .flatten()
+            .count();
+        for row in &self.rows {
+            let variables = row["data"]["variables"].as_array().into_iter().flatten();
+            let mut keychain = false;
+            let mut missing = false;
+            for var in variables {
+                if var["source"] == "keychain" {
+                    keychain = true;
+                    missing |= matches!(var["state"].as_str(), Some("missing" | "unknown"));
+                }
+            }
+            if row["attention"] == true || missing {
+                issues += 1;
+            } else if !keychain && row["enabled"] == true {
+                active += 1;
+            }
+        }
+        (active, issues)
+    }
+}
+
 impl<E: Environment> Session<E> {
     pub fn snapshot(&self, home: &std::path::Path) -> Result<Snapshot> {
         let (zsh, zsh_error) = match zsh::status(&self.path, home) {
@@ -150,5 +178,43 @@ impl<E: Environment> Session<E> {
             zsh,
             zsh_error,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn counts_global_warnings_once_and_excludes_registered_keychain() {
+        let mut s = Snapshot {
+            rows: vec![],
+            journal_error: Some("journal".into()),
+            hosts_error: Some("hosts".into()),
+            proxy_error: Some("proxy".into()),
+            zsh: None,
+            zsh_error: None,
+        };
+        assert_eq!(s.counts(), (0, 3));
+        s.hosts_error = None;
+        s.proxy_error = None;
+        s.journal_error = None;
+        let vault = |state: &str| {
+            json!({"enabled":false, "attention":false,
+            "data":{"kind":"environment","variables":[
+                {"source":"keychain","state":"registered"},
+                {"source":"keychain","state":state}
+            ]}})
+        };
+        s.rows.push(vault("registered"));
+        assert_eq!(s.counts(), (0, 0));
+        s.rows
+            .push(json!({"enabled":true,"attention":false,"data":{"kind":"hosts"}}));
+        s.rows
+            .push(json!({"enabled":true,"attention":true,"data":{"kind":"proxy"}}));
+        s.rows.push(vault("missing"));
+        s.rows.push(vault("unknown"));
+        assert_eq!(s.counts(), (1, 3));
     }
 }

@@ -25,17 +25,26 @@ const WORKER_ERROR: &str = "작업 중 오류가 발생했습니다. 앱을 다�
 const BUSY: &str = "다른 작업이 진행 중입니다. 다시 시도하세요.";
 
 #[tauri::command]
-async fn snapshot(state: State<'_, Shared>) -> Result<session::Snapshot> {
+async fn snapshot(app: AppHandle, state: State<'_, Shared>) -> Result<session::Snapshot> {
     // 오래 걸리는 인증 뒤에 창별 조회를 쌓지 않는다.
     let guard = Arc::clone(state.inner())
         .try_lock_owned()
         .map_err(|_| "SESSION_BUSY")?;
+    let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let ws = guard.as_ref().map_err(Clone::clone)?;
-        ws.session.snapshot(&ws.home)
+        let result = guard
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|ws| ws.session.snapshot(&ws.home));
+        // 잠금을 놓기 전에 표시 요청만 순서대로 보낸다. AppKit 작업은 기다리지 않는다.
+        tray::update(&handle, result.as_ref().ok());
+        result
     })
     .await
-    .map_err(|_| WORKER_ERROR)?
+    .map_err(|_| {
+        tray::update(&app, None);
+        WORKER_ERROR
+    })?
 }
 
 // 상태 갱신이나 메뉴 막대 조회에는 평문을 보내지 않는다.
