@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { button, element, icon, input } from "./dom";
 import type { Variable } from "./types";
+import type { Imported } from "./dotenv";
 
 export function plainRow(
   id: string | undefined,
-  v: Extract<Variable, { source: "plain" }> | undefined,
+  v: Extract<Variable, { source: "plain" }> | Imported | undefined,
   output: HTMLOutputElement,
   removed: () => void,
 ) {
@@ -22,8 +23,8 @@ export function plainRow(
   value.placeholder = "일반 값";
   value.setAttribute("aria-label", "일반 값");
   // 숨긴 동안에는 DOM에서 값을 비운다. 미열람 원문과 빈 문자열을 구분한다.
-  let original = v ? undefined : "";
-  let maskedDraft = "";
+  let original = v ? ("value" in v ? v.value : undefined) : "";
+  let maskedDraft = original ?? "";
   let visible = !v;
   const toggle = button("", async () => {
     if (visible) {

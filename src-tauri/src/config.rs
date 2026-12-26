@@ -73,7 +73,7 @@ pub enum Variable {
         key: String,
         value: String,
     },
-    // 편집 요청 전용. 같은 세트에 저장된 평문을 Rust에서 채운 뒤 검증한다.
+    // 편집 요청 전용. 수정·복제할 원본 세트의 평문을 Rust에서 채운 뒤 검증한다.
     #[serde(rename = "keepPlain", skip_serializing)]
     KeepPlain {
         key: String,
@@ -97,6 +97,14 @@ pub struct ProxyRule<'a> {
     pub vip: Vip,
     pub port: u16,
     pub target: std::net::SocketAddr,
+}
+
+pub fn valid_variable_name(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .enumerate()
+            .all(|(i, c)| c == b'_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()))
 }
 
 impl Set {
@@ -172,12 +180,7 @@ impl Set {
                 Variable::KeepPlain { .. } => return Err("일반 변수 값이 없습니다.".into()),
                 _ => return Err("인증 정보 참조가 없습니다.".into()),
             };
-            if key.is_empty()
-                || !key.bytes().enumerate().all(|(i, c)| {
-                    c == b'_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
-                })
-                || value.contains('\0')
-            {
+            if !valid_variable_name(key) || value.contains('\0') {
                 return Err("변수 이름은 영문 또는 _로 시작하고 영숫자와 _만 허용합니다. NUL은 사용할 수 없습니다.".into());
             }
             if entries.insert(key.as_str(), variable).is_some() {

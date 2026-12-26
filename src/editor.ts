@@ -2,6 +2,7 @@ import { locked, type Change, type Perform, type Row, type Secret, type Variable
 import { button, confirmAction, element, input, kinds, readOnly, toggleFor } from "./dom";
 import { plainRow } from "./plain";
 import { addSecret } from "./keychain";
+import { importDotenv, type Imported } from "./dotenv";
 
 type Actions = {
   output: HTMLOutputElement;
@@ -9,9 +10,10 @@ type Actions = {
   change: Change;
   switchSet: (row: Row) => void;
   saved: (id: string | undefined) => void;
+  render: () => void;
 };
 
-const draft = { dirty: false };
+const draft = { dirty: false, copying: false };
 const secretRows = new Map<string, (v: Secret) => void>();
 let editorKey = "";
 
@@ -21,6 +23,7 @@ export function hasDraft() {
 
 export function resetEditor() {
   draft.dirty = false;
+  draft.copying = false;
   editorKey = "";
   secretRows.clear();
 }
@@ -40,6 +43,9 @@ export function renderEditor(article: HTMLElement, row: Row | undefined, actions
     resetEditor();
     editorKey = key;
     buildForm(article, row, actions);
+  } else if (draft.copying) {
+    // 원본의 실시간 적용 상태와 Keychain 조회 정보는 복제 초안에 반영하지 않는다.
+    return;
   } else if (row?.data?.kind === "environment") {
     // 저장된 키로만 연결한다. 삭제한 행이나 아직 저장하지 않은 새 행은 건드리지 않는다.
     for (const v of row.data.variables)
@@ -58,7 +64,8 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
     );
     return;
   }
-  const name = input("세트 이름", row?.name ?? "");
+  const copying = draft.copying;
+  const name = input("세트 이름", copying ? `${row!.name} 복사본` : row?.name ?? "");
   const kind = element("select");
   kind.setAttribute("aria-label", "세트 종류");
   for (const [value, label] of Object.entries(kinds))
@@ -94,10 +101,10 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
   const vars = element("div", "", "vars");
   const plainRows = new WeakMap<Element, ReturnType<typeof plainRow>["read"]>();
   function addSecretTo(list: HTMLElement, v?: Secret) {
-    const update = addSecret(list, row?.id, v, draft, output, perform);
-    if (v) secretRows.set(v.key, update);
+    const update = addSecret(list, copying ? undefined : row?.id, v, draft, output, perform);
+    if (v && !copying) secretRows.set(v.key, update);
   }
-  function addVar(v?: Variable) {
+  function addVar(v?: Variable | Imported) {
     if (v?.source === "keychain") return addSecretTo(vars, v);
     const { pair, name, read } = plainRow(row?.id, v, output, () => { draft.dirty = true; });
     plainRows.set(pair, read);
@@ -129,7 +136,10 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
       help.textContent = "새로 실행하는 앱에 적용됩니다. 값은 설정·복원 파일에 평문으로 저장되고 실행 명령의 인자에 노출될 수 있습니다. 비밀번호와 토큰은 Keychain 보관을 권장합니다.";
       fields.replaceChildren(vars, button("＋ 변수 추가", () => {
         addVar()?.focus();
-      }));
+      }), button(".env 붙여넣기…", () => importDotenv(vars, (entries) => {
+        for (const entry of entries) addVar(entry);
+        draft.dirty = true;
+      }), "import-env"));
     }
   }
   kind.onchange = showFields;
@@ -138,7 +148,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
     draft.dirty = true;
   };
   function save() {
-    const id = row?.id ?? crypto.randomUUID();
+    const id = copying || !row ? crypto.randomUUID() : row.id;
     const ip = physical.value.trim();
     if (kind.value === "proxy" && (!vip.value.trim() || !/^[\da-fA-F:.]+$/.test(ip) ||
         [originalPort, targetPort].some(field => !/^\d{1,5}$/.test(field.value.trim()) ||
@@ -173,8 +183,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
         : { variables };
     void change(
       {
-        action: "edit",
-        id: row?.id ?? "",
+        ...(copying ? { action: "duplicate", source: row!.id } : { action: "edit", id: row?.id ?? "" }),
         draft: { id, name: name.value.trim(), kind: kind.value === "keychain" ? "environment" : kind.value, ...data },
       },
       "저장했습니다.",
@@ -183,14 +192,39 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
   }
 
   const actions = element("div", "", "actions");
-  if (row) {
+  if (copying) {
+    article.append(element("p", locked(row!)
+      ? "복제 중 · 비밀키는 이름만 복사합니다. 저장 후 새로 등록하세요."
+      : "복제 중 · 저장하면 꺼진 새 세트로 추가됩니다.", "copy-notice"));
+    actions.append(button("취소", () => {
+      resetEditor();
+      output.textContent = "";
+      handlers.render();
+    }, "cancel-copy"));
+  } else if (row) {
     actions.append(button("삭제", () =>
       confirmAction("이 세트를 삭제할까요?", "삭제", () =>
         change({ action: "edit", id: row.id, draft: null }, "삭제했습니다.", () => saved(undefined)),
       ), "danger"));
+    actions.append(button("복제", () => {
+      const start = () => {
+        secretRows.clear();
+        draft.copying = true;
+        draft.dirty = true;
+        output.textContent = "";
+        buildForm(article, row, handlers);
+      };
+      if (draft.dirty) confirmAction("저장하지 않은 편집을 버리고 저장된 세트를 복제할까요?", "버리고 복제", start);
+      else start();
+    }, "duplicate"));
   }
-  actions.append(button("저장", save, "primary"));
+  actions.append(button(copying ? "복사본 저장" : "저장", save, "primary"));
   article.append(title, help, element("div", "", "testing"), fields, actions);
+  if (copying) {
+    article.scrollTop = 0;
+    name.focus();
+    name.select();
+  }
 }
 
 function updateStatus(article: HTMLElement, row: Row, { switchSet, change }: Actions) {
