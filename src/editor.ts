@@ -1,6 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
 import { locked, type Change, type Perform, type Row, type Secret, type Variable } from "./types";
 import { button, confirmAction, element, input, kinds, readOnly, toggleFor } from "./dom";
+import { plainRow } from "./plain";
 import { addSecret } from "./keychain";
 
 type Actions = {
@@ -92,53 +92,17 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
   const source = endpoint(vip, originalPort);
   const destination = endpoint(physical, targetPort);
   const vars = element("div", "", "vars");
+  const plainRows = new WeakMap<Element, ReturnType<typeof plainRow>["read"]>();
   function addSecretTo(list: HTMLElement, v?: Secret) {
     const update = addSecret(list, row?.id, v, draft, output, perform);
     if (v) secretRows.set(v.key, update);
   }
   function addVar(v?: Variable) {
     if (v?.source === "keychain") return addSecretTo(vars, v);
-    const pair = element("div", "", "pair");
-    const remove = button("−", () => {
-      pair.remove();
-      draft.dirty = true;
-    });
-    remove.ariaLabel = "변수 삭제";
-    const name = input("변수 이름", v?.key ?? "");
-    const value = element("textarea");
-    value.rows = 1;
-    value.spellcheck = false;
-    value.autocomplete = "off";
-    value.placeholder = "일반 값";
-    value.setAttribute("aria-label", "일반 값");
-    if (v && row) {
-      name.readOnly = true;
-      const reveal = button("값 보기", async () => {
-        reveal.disabled = true;
-        try {
-          const original = await invoke<string>("plain_value", { id: row.id, key: v.key });
-          if (!pair.isConnected) return;
-          // textarea는 줄바꿈을 LF로 바꾼다. 수정하지 않은 원문은 그대로 보존한다.
-          value.defaultValue = original;
-          value.rows = Math.min(5, value.value.split("\n").length);
-          name.readOnly = false;
-          value.readOnly = name.disabled;
-          const hide = button("숨기기", () => {
-            value.hidden = !value.hidden;
-            hide.textContent = value.hidden ? "값 보기" : "숨기기";
-          }, "plain-visibility");
-          reveal.replaceWith(value, hide);
-          value.focus();
-        } catch {
-          output.textContent = "일반 값을 불러오지 못했습니다. 설정 파일과 권한을 확인하세요.";
-          reveal.disabled = false;
-        }
-      }, "reveal-plain plain-visibility");
-      pair.append(name, reveal, remove);
-    } else {
-      pair.append(name, value, remove);
-    }
+    const { pair, name, read } = plainRow(row?.id, v, output, () => { draft.dirty = true; });
+    plainRows.set(pair, read);
     vars.append(pair);
+    return name;
   }
   if (row?.data?.kind === "environment") row.data.variables.forEach(addVar);
   else addVar();
@@ -164,8 +128,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
     } else {
       help.textContent = "새로 실행하는 앱에 적용됩니다. 값은 설정·복원 파일에 평문으로 저장되고 실행 명령의 인자에 노출될 수 있습니다. 비밀번호와 토큰은 Keychain 보관을 권장합니다.";
       fields.replaceChildren(vars, button("＋ 변수 추가", () => {
-        addVar();
-        draft.dirty = true;
+        addVar()?.focus();
       }));
     }
   }
@@ -186,16 +149,11 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
     const variables = Array.from(
       (kind.value === "keychain" && !row ? keys : vars).querySelectorAll(".pair"),
       (pair) => {
-        const key = pair.querySelector("input")!.value;
         if (pair.classList.contains("secret"))
-          return { source: "keychain", key, secretRef: "" };
-        const field = pair.querySelector("textarea");
-        if (!field) return { source: "keepPlain", key };
-        const original = field.defaultValue;
-        const value = original.replace(/\r\n?/g, "\n") === field.value ? original : field.value;
-        return { source: "plain", key, value };
+          return { source: "keychain", key: pair.querySelector("input")!.value, secretRef: "" };
+        return plainRows.get(pair)!();
       },
-    );
+    ).filter(variable => variable !== undefined);
     const original = row?.data;
     const data =
       kind.value === "proxy" ? {
@@ -242,7 +200,8 @@ function updateStatus(article: HTMLElement, row: Row, { switchSet, change }: Act
     // 활성 세트에서도 저장된 값은 확인하고 다시 숨길 수 있다.
     for (const control of fields.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button:not(.plain-visibility)"))
       control.disabled = protectedSet;
-    for (const value of fields.querySelectorAll("textarea")) value.readOnly = protectedSet;
+    for (const value of fields.querySelectorAll("textarea"))
+      value.readOnly = protectedSet || value.classList.contains("masked");
   } else {
     fields.disabled = protectedSet;
   }
