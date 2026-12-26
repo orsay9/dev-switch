@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { locked, type Row, type Snapshot } from "./types";
-import { button, confirmAction, element, icon, readOnly, setIdentity, status, toggleFor } from "./dom";
+import { button, confirmAction, element, icon, pruneSwitches, readOnly, setIdentity, showSwitch, status, toggleFor } from "./dom";
 import { renderDashboard, resetDashboard } from "./dashboard";
 import { hasDraft, renderEditor, resetEditor } from "./editor";
 import "./style.css";
@@ -24,6 +24,8 @@ root.innerHTML = manager
 const nav = document.querySelector("nav")!;
 const hostsWarning = document.querySelector<HTMLElement>("#hosts-error")!;
 const output = document.querySelector("output")!;
+output.title = "클릭해서 닫기";
+output.onclick = () => { output.textContent = ""; };
 const article = document.querySelector("article");
 let rows: Row[] = [];
 let warnings: string[] = [];
@@ -100,6 +102,7 @@ async function refresh() {
     const fresh = await invoke<Snapshot>("snapshot");
     if (seq !== generation) return;
     rows = fresh.rows;
+    pruneSwitches(rows);
     const {hostsError, proxyError, journalError} = fresh;
     const journalWarning = document.querySelector<HTMLElement>("#journal-error")!;
     journalWarning.textContent = journalError;
@@ -135,7 +138,9 @@ async function perform(run: () => Promise<void>, success: string, after?: () => 
   if (busy) return;
   busy = true;
   root.inert = true;
-  output.textContent = "처리 중…";
+  ++generation;
+  window.clearTimeout(retryRefresh);
+  output.textContent = "";
   try {
     await run();
     after?.();
@@ -150,7 +155,7 @@ async function perform(run: () => Promise<void>, success: string, after?: () => 
 }
 type Proposal = { token: string; on: string; off: string[] };
 
-function confirmSwitch(plan: Proposal) {
+function confirmSwitch(plan: Proposal, id: string) {
   const dialog = element("dialog", "", "replacement");
   dialog.setAttribute("aria-labelledby", "switch-title");
   const title = element("h2", "세트를 전환할까요?");
@@ -162,7 +167,7 @@ function confirmSwitch(plan: Proposal) {
     button("취소", () => dialog.close()),
     button("전환", () => {
       dialog.close("replace");
-      void change({ action: "replace", token: plan.token });
+      void switchRequest({ action: "replace", token: plan.token }, id, true);
     }, "primary"),
   );
   dialog.append(title, element("small", "끄는 세트 · " + plan.off.length + "개"), list,
@@ -181,12 +186,23 @@ async function switchSet(row: Row) {
     output.textContent = "변경 내용을 먼저 저장하세요.";
     return;
   }
-  const request = { action: "switch", id: row.id, target: !row.enabled };
+  return switchRequest({ action: "switch", id: row.id, target: !row.enabled }, row.id, !row.enabled);
+}
+
+async function switchRequest(request: object, id: string, target: boolean) {
+  if (busy) return;
+  showSwitch(id, target);
   let plan: Proposal | null = null;
   await perform(async () => {
-    plan = await invoke<Proposal | null>("change", { request });
+    try {
+      plan = await invoke<Proposal | null>("change", { request });
+      if (plan) showSwitch(id, !target);
+    } catch (error) {
+      showSwitch(id, !target);
+      throw error;
+    }
   }, "");
-  if (plan) confirmSwitch(plan);
+  if (plan) confirmSwitch(plan, id);
 }
 function select(id: string | undefined) {
   if (hasDraft()) {
@@ -251,6 +267,9 @@ if (manager) {
   });
   window.addEventListener("blur", () => document.querySelector<HTMLDialogElement>("dialog.replacement")?.close());
 }
-await listen("changed", refresh);
-window.addEventListener("focus", refresh);
+function refreshWhenIdle() {
+  if (!busy) void refresh();
+}
+await listen("changed", refreshWhenIdle);
+window.addEventListener("focus", refreshWhenIdle);
 await refresh();

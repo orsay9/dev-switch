@@ -40,11 +40,42 @@ export function status(row: Row, manager: boolean) {
 export function readOnly(row: Row) {
   return locked(row) || (row.kind === "proxy" && !row.switchable);
 }
+// 목록을 다시 그릴 때도 같은 버튼과 진행 중인 애니메이션을 유지한다.
+const switches = new Map<string, HTMLButtonElement>();
+export function pruneSwitches(rows: Row[]) {
+  const ids = new Set(rows.map(r => r.id));
+  for (const id of switches.keys()) if (!ids.has(id)) switches.delete(id);
+}
+export function showSwitch(id: string, on: boolean) {
+  const toggle = switches.get(id);
+  if (!toggle) return;
+  const before = toggle.getAttribute("aria-checked");
+  if (before === String(on)) return;
+  const knob = toggle.firstElementChild as HTMLElement;
+  const transform = (enabled: boolean) => enabled ? "translateX(14px)" : "translateX(0)";
+  const color = (enabled: boolean) => enabled ? "#117553" : "#bdcbc6";
+  const from = before === "true";
+  const position = knob.isConnected ? getComputedStyle(knob).transform : transform(from);
+  const track = toggle.isConnected ? getComputedStyle(toggle).backgroundColor : color(from);
+  toggle.setAttribute("aria-checked", String(on));
+  for (const animation of toggle.getAnimations({ subtree: true })) animation.cancel();
+  if (before === null || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const timing = { duration: 190, easing: "cubic-bezier(.22,.72,.24,1)" };
+  knob.animate([{ transform: position }, { transform: transform(on) }], timing);
+  toggle.animate([{ backgroundColor: track }, { backgroundColor: color(on) }], timing);
+}
 export function toggleFor(row: Row, switchSet: (row: Row) => void) {
-  const toggle = button("", () => switchSet(row), "toggle");
-  toggle.setAttribute("role", "switch");
+  let toggle = switches.get(row.id);
+  if (!toggle) {
+    toggle = element("button", "", "toggle");
+    toggle.type = "button";
+    toggle.append(element("span"));
+    toggle.setAttribute("role", "switch");
+    switches.set(row.id, toggle);
+  }
+  toggle.onclick = () => switchSet(row);
   toggle.setAttribute("aria-label", row.name);
-  toggle.setAttribute("aria-checked", String(row.enabled && !row.attention));
+  showSwitch(row.id, row.enabled && !row.attention);
   toggle.disabled = row.attention;
   return toggle;
 }

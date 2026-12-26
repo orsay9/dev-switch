@@ -214,8 +214,12 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             eval(&editor,"document.querySelector('.title input').value='Local API';document.querySelector('select').value='hosts';document.querySelector('select').dispatchEvent(new Event('change'));document.querySelector('textarea').value='127.0.0.1 smoke.test';true");
             click(&editor, ".primary");
             wait(&editor, "document.querySelectorAll('.pick').length===2");
-            click(&editor, ".title .toggle");
+            check_immediate_toggle(&editor, ".title .toggle", ".actions");
             wait(&editor, "document.querySelector('fieldset').disabled");
+            wait(
+                &editor,
+                "document.querySelector('.actions').getBoundingClientRect().top===window.actionTop",
+            );
             assert!(std::fs::read_to_string(&file)
                 .unwrap()
                 .contains("smoke.test"));
@@ -658,6 +662,24 @@ pub fn mock_authorization(dir: &std::path::Path) -> crate::config::Result<()> {
     Err("인증 취소".into())
 }
 
+fn check_immediate_toggle(window: &WebviewWindow, selector: &str, buttons: &str) {
+    wait(window, "!document.querySelector('main').inert");
+    let js = r#"(()=>{
+        const control=document.querySelector('CONTROL');
+        const bar=document.querySelector('BUTTONS');
+        window.actionTop=bar.getBoundingClientRect().top;
+        control.click();
+        return control.getAttribute('aria-checked')==='true'
+            && !document.querySelector('output').textContent
+            && bar.getBoundingClientRect().top===window.actionTop
+            && (matchMedia('(prefers-reduced-motion: reduce)').matches ||
+                control.querySelector('span').getAnimations().length>0);
+    })()"#
+        .replace("CONTROL", selector)
+        .replace("BUTTONS", buttons);
+    assert_eq!(eval(window, &js), "true", "immediate switch feedback");
+}
+
 fn check_authorization_wait(
     dir: &std::path::Path,
     editor: &WebviewWindow,
@@ -669,7 +691,7 @@ fn check_authorization_wait(
     let before = std::fs::read(dir.join("mock-hosts")).unwrap();
     let hold = dir.join("hold-auth");
     std::fs::write(&hold, "").unwrap();
-    click(panel, ".toggle[aria-label=\"Local API\"]");
+    check_immediate_toggle(panel, ".toggle[aria-label=\"Local API\"]", "footer");
     let start = Instant::now();
     while !dir.join("auth-started").is_file() {
         assert!(
@@ -715,6 +737,8 @@ fn check_authorization_wait(
     std::fs::remove_file(hold).unwrap();
     wait(editor, "window.queued===true");
     wait(panel, "!document.querySelector('main').inert && document.querySelector('output').textContent.includes('변경 실패')");
+    wait(panel, "document.querySelector('.toggle[aria-label=\"Local API\"]').getAttribute('aria-checked')==='false' && document.querySelector('footer').getBoundingClientRect().top===window.actionTop");
+    println!("PASS: immediate animated switches, error rollback and stable action bars");
     assert_eq!(std::fs::read(dir.join("mock-hosts")).unwrap(), before);
     println!("PASS: mock auth, 4 TCP round trips {tcp:?}, 32 snapshot replies in two windows {probes:?}, busy quit, cancellation and queued change");
 }
