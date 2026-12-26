@@ -67,6 +67,8 @@ APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app --features smoke -
 
 격리 UI 검사 후에는 일반 앱을 다시 빌드한다. 개인용은 `npm run build:mac`, 배포용 DMG까지 필요하면 `npm run package:mac`을 사용한다. 둘 다 Cargo 잠금 파일을 유지하고 ad-hoc 서명한 앱을 `codesign --verify --deep --strict`로 검사한다. 설치한 앱을 자동으로 교체하지 않는다. [설치 안내](../README.md#설치와-실행)를 참고한다.
 
+설치 없이 일반 앱을 실행하려면 `open src-tauri/target/release/bundle/macos/DevSwitch.app`을 사용한다. 기존 앱을 교체할 때는 `ditto`가 이전 파일과 새 파일을 섞지 않도록 기존 앱 번들을 먼저 다른 폴더로 옮긴다. 종료로 중단된 Proxy는 새 앱에서 다시 켠다.
+
 Apple Silicon에서 배포 파일을 확인한다.
 
 ```sh
