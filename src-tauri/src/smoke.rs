@@ -145,6 +145,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &editor,
                 "document.querySelector('.title input')?.value==='Session'",
             );
+            check_new_variables(&editor);
             click(&editor, ".primary");
             wait(&editor,"document.querySelectorAll('.pick').length===1 && document.querySelectorAll('.title .toggle').length===1");
             check_plain_editor(&editor, &panel);
@@ -153,9 +154,9 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             click(&panel, ".toggle");
             wait(&editor, "document.querySelector('.pair input').disabled && document.querySelector('.pair button:last-child').disabled && document.querySelector('fieldset > button').disabled");
             click(&editor, ".plain-visibility");
-            wait(&editor, "document.querySelector('.pair textarea').readOnly && !document.querySelector('.pair textarea').hidden");
+            wait(&editor, "document.querySelector('.pair textarea').readOnly && document.querySelector('.pair textarea').value==='changed placeholder'");
             click(&editor, ".plain-visibility");
-            wait(&editor, "document.querySelector('.pair textarea').hidden");
+            check_masked(&editor);
             let recovery = dir.join("session/recovery.json");
             let original = std::fs::read(&recovery).unwrap();
             std::fs::write(&recovery, "{}").unwrap();
@@ -178,7 +179,13 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.querySelector('.toggle')?.getAttribute('aria-checked')==='true'",
             );
             click(&panel, "#off");
-            wait(&editor, "!document.querySelector('.pair input').disabled && !document.querySelector('.pair textarea').readOnly");
+            wait(&editor, "!document.querySelector('.pair input').disabled");
+            check_masked(&editor);
+            click(&editor, ".plain-visibility");
+            wait(
+                &editor,
+                "!document.querySelector('.pair textarea').readOnly",
+            );
             println!("PASS: Mac session, save, toggle, restore (memory)");
             click(&editor, "#add");
             eval(&editor,"document.querySelector('.title input').value='Local API';document.querySelector('select').value='hosts';document.querySelector('select').dispatchEvent(new Event('change'));document.querySelector('textarea').value='127.0.0.1 smoke.test';true");
@@ -294,11 +301,11 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             click(&editor, ".stats .active");
             wait(&editor, "document.querySelectorAll('.set-line').length===1");
             click(&editor, ".open-set");
-            wait(&editor, "document.querySelector('.pair input')?.disabled && !document.querySelector('.reveal-plain').disabled");
-            click(&editor, ".reveal-plain");
+            wait(&editor, "document.querySelector('.pair input')?.disabled && !document.querySelector('.plain-visibility').disabled");
+            click(&editor, ".plain-visibility");
             wait(
                 &editor,
-                "document.querySelector('.pair textarea')?.readOnly",
+                "document.querySelector('.pair textarea')?.readOnly && document.querySelector('.pair textarea').value==='changed placeholder'",
             );
             click(&editor, "#home");
             assert!(!panel.is_visible().unwrap() && panel_presented(&panel, false));
@@ -716,8 +723,54 @@ fn check_keychain_draft(dir: &std::path::Path, editor: &WebviewWindow, panel: &W
     println!("PASS: live Keychain updates, draft name and rows, reopen, save and discard");
 }
 
+fn check_new_variables(editor: &WebviewWindow) {
+    click(editor, ".plain-visibility");
+    check_masked(editor);
+    click(editor, "fieldset > button");
+    wait(
+        editor,
+        "document.activeElement===document.querySelector('.pair:last-child input')",
+    );
+    eval(
+        editor,
+        "document.querySelector('.pair:last-child textarea').value=' ';true",
+    );
+    click(editor, ".primary");
+    wait(
+        editor,
+        "document.querySelector('output').textContent.includes('변수 이름')",
+    );
+    eval(
+        editor,
+        "document.querySelector('.pair:last-child textarea').value='';true",
+    );
+    click(editor, "fieldset > button");
+    eval(
+        editor,
+        "document.querySelector('.pair:last-child input').value='ALLOW_EMPTY';true",
+    );
+    click(editor, "fieldset > button");
+}
+
+fn check_masked(editor: &WebviewWindow) {
+    wait(
+        editor,
+        r#"(() => {
+        const field=document.querySelector('.pair textarea.masked');
+        const button=field?.nextElementSibling;
+        return !!field && field.offsetWidth>0 && field.readOnly && field.value==='' && field.defaultValue===''
+          && button.getAttribute('aria-pressed')==='false' && !!button.querySelector('svg')
+          && button.nextElementSibling.getAttribute('aria-label')==='변수 삭제';
+    })()"#,
+    );
+}
+
 fn check_plain_editor(editor: &WebviewWindow, panel: &WebviewWindow) {
-    wait(editor,"!!document.querySelector('.reveal-plain') && !document.querySelector('.pair textarea') && document.querySelector('.set-help').textContent.includes('평문')");
+    check_masked(editor);
+    wait(editor, "document.querySelectorAll('.pair').length===2 && document.querySelector('.set-help').textContent.includes('평문')");
+    click(editor, ".pair:last-child .plain-visibility");
+    wait(editor, "document.querySelector('.pair:last-child input').value==='ALLOW_EMPTY' && document.querySelector('.pair:last-child textarea:not(.masked)')?.value===''");
+    click(editor, "fieldset > button");
     for window in [editor, panel] {
         window
             .eval(
@@ -742,23 +795,34 @@ fn check_plain_editor(editor: &WebviewWindow, panel: &WebviewWindow) {
         panel,
         "!!document.querySelector('.toggle[aria-label=Renamed]')",
     );
-    click(editor, ".reveal-plain");
+    click(editor, ".plain-visibility");
     wait(
         editor,
         r#"document.querySelector('.pair textarea')?.value==='Bearer simulated-only\nexample'"#,
     );
     eval(editor,"document.querySelector('.title input').value='Session';document.querySelector('.pair textarea').value='changed placeholder';true");
+    click(editor, ".plain-visibility");
+    check_masked(editor);
+    click(editor, ".plain-visibility");
+    wait(
+        editor,
+        "document.querySelector('.pair textarea').value==='changed placeholder'",
+    );
+    click(editor, ".plain-visibility");
     click(editor, ".primary");
     wait(
         panel,
         "!!document.querySelector('.toggle[aria-label=Session]')",
     );
-    click(editor, ".reveal-plain");
+    click(editor, ".plain-visibility");
     wait(
         editor,
         "document.querySelector('.pair textarea')?.value==='changed placeholder'",
     );
     click(editor, ".pair button");
-    wait(editor, "document.querySelector('.pair textarea').hidden");
+    check_masked(editor);
+    println!(
+        "PASS: skipped blank new rows, retained empty values and masked drafts, stable eye toggle"
+    );
     println!("PASS: plain choice, hidden snapshots, manager-only reveal, rename and value edit");
 }

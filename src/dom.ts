@@ -76,6 +76,8 @@ export function input(placeholder: string, value: string) {
   return field;
 }
 const icons = {
+  eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  "eye-off": "M3 3l18 18 M9 5.5A10 10 0 0 1 12 5c6.5 0 10 7 10 7a19 19 0 0 1-3 4 M6 7C3.5 9 2 12 2 12s3.5 7 10 7c1.8 0 3.4-.4 4.8-1.2 M10 10a3 3 0 0 0 4 4",
   hosts: "M4 4h16v6H4z M4 14h16v6H4z M7 7h1 M7 17h1",
   environment: "M4 6l6 6-6 6 M13 18h7",
   proxy: "M3 7h17l-4-4 M21 17H4l4 4",
