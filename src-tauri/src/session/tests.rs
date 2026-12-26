@@ -2,6 +2,7 @@ use super::*;
 use crate::{config::Variable, environment::Launchctl};
 use std::{cell::RefCell, process::Command, rc::Rc};
 
+mod profiles;
 mod replacement;
 
 #[derive(Clone, Default)]

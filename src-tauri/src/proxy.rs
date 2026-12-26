@@ -29,7 +29,7 @@ pub struct Plan {
     target: SocketAddr,
 }
 impl Plan {
-    fn overlaps(self, other: Self) -> bool {
+    pub(crate) fn overlaps(self, other: Self) -> bool {
         other.ip == self.ip
             || other.target.ip() == IpAddr::V4(self.ip)
             || self.target.ip() == IpAddr::V4(other.ip)

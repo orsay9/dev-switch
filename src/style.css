@@ -557,3 +557,63 @@ dialog.replacement[open] {
 .replacement li + li { margin-top: 5px; }
 .replacement strong { background: #e3f4eb; color: var(--green); }
 .replacement .actions { margin-top: 20px; }
+
+.profiles .list-heading { margin-bottom: 4px; }
+.profiles .new-profile { color: var(--green); background: #edf6f1; }
+.profile-line, .members label, .swatches button, .color-fields {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.profile-line {
+  min-height: 43px;
+  border-bottom: 1px solid var(--line);
+  padding: 6px 10px;
+}
+.profile-line button { padding: 4px 8px; font-size: 12px; }
+.profile-line .profile-move { border-color: transparent; background: transparent; }
+.profile-line.attention { background: #fff5ec; }
+.profile-dot {
+  flex: none;
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px #20373142, 0 0 0 2px white, 0 0 0 3px #20373114;
+}
+.profile-dot.unset { box-shadow: none; border: 1px dashed #8d9e98; }
+.panel .profiles .list-heading { margin: 6px; }
+.panel .profiles h2 { color: #61756f; font-size: 11px; }
+.panel .profile-line { padding-inline: 7px; }
+.panel .profile-line:last-child { margin-bottom: 8px; }
+dialog.profile-editor {
+  width: min(470px, 94vw);
+  max-width: none;
+  max-height: 92vh;
+  color: #203731;
+  overflow: auto;
+}
+.profile-editor h2 { font-size: 18px; }
+.profile-editor h3 { margin: 16px 0 7px; }
+.profile-name { width: 100%; margin-top: 12px; }
+.members {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  max-height: 22vh;
+  overflow: auto;
+  padding: 5px;
+}
+.members label { padding: 7px; border-radius: 6px; cursor: pointer; }
+.members label:has(:checked) { background: #edf6f1; }
+.members label span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.members input { accent-color: var(--green); }
+.swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.swatches button { font-size: 12px; padding: 9px 8px; }
+.swatches button[aria-pressed=true] { border-color: var(--green); background: #edf6f1; font-weight: 650; }
+.color-fields { gap: 6px; margin: 10px 0 6px; }
+.color-fields input { width: 0; flex: 1; min-width: 0; padding-inline: 7px; font-variant-numeric: tabular-nums; }
+.color-fields input[type=color] { flex: none; width: 34px; height: 34px; padding: 3px; cursor: pointer; }
+.color-fields input.unset { opacity: .45; }
+.color-fields input[aria-label=HEX] { flex: 2; }
+.profile-editor .profile-error { margin: 8px 0; color: #ac462c; font-size: 12px; }
+.profile-editor .actions { margin-top: 16px; }

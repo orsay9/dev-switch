@@ -88,6 +88,9 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             assert!(!panel.is_visible().unwrap() && panel_presented(&panel, false));
             if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "restart" {
                 wait(&editor,"Array.from(document.querySelectorAll('.open-set .name'),n=>n.textContent).join('|')==='Local API|Session|VIP|Vault|Copy' && document.querySelector('#count').textContent==='1개 켜짐'");
+                for window in [&editor, &panel] {
+                    wait(window, "Array.from(document.querySelectorAll('.profile-line .name'),n=>n.textContent).join('|')==='QA|Local' && document.querySelector('.profile-line .profile-dot').style.backgroundColor==='rgb(255, 255, 255)'");
+                }
                 click(&editor, ".set-line:last-child .open-set");
                 wait(
                     &editor,
@@ -360,7 +363,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.querySelectorAll('nav .name')[2]?.textContent==='VIP'",
             );
             click(&editor, ".reorder");
-            click(&editor, ".list-heading button:last-child");
+            click(&editor, ".list-tools button:last-child");
             click(&editor, "dialog .danger");
             wait(
                 &panel,
@@ -369,6 +372,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             println!("PASS: dashboard filters, ordering, edits, disable all and Escape");
             check_copy_import(&editor, &panel);
             check_interrupted(&dir.join("session"), &editor, &panel);
+            check_profiles(&editor, &panel);
 
             tray_click(&panel, true);
             click(&panel, ".toggle[aria-label=\"Local API\"]");
@@ -1038,4 +1042,68 @@ fn check_plain_editor(editor: &WebviewWindow, panel: &WebviewWindow) {
         "PASS: skipped blank new rows, retained empty values and masked drafts, stable eye toggle"
     );
     println!("PASS: plain choice, hidden snapshots, manager-only reveal, rename and value edit");
+}
+
+fn check_profiles(editor: &WebviewWindow, panel: &WebviewWindow) {
+    for (name, member, color) in [("Local", 2, "000000"), ("QA", 4, "fFffFf")] {
+        click(editor, ".new-profile");
+        wait(editor,"document.querySelectorAll('.members input').length===4 && document.querySelectorAll('.swatches button').length===8");
+        for n in 1..=8 {
+            click(editor, &format!(".swatches button:nth-child({n})"));
+            wait(editor,"document.querySelectorAll('.swatches button[aria-pressed=true]').length===1 && document.querySelector('[aria-label=HEX]').value.length===7");
+        }
+        click(editor, ".color-fields button");
+        wait(
+            editor,
+            "document.querySelector('[aria-label=HEX]').value===''",
+        );
+        eval(
+            editor,
+            &format!("document.querySelector('.profile-name').value='{name}';true"),
+        );
+        click(editor, ".members label:first-child input");
+        click(editor, &format!(".members label:nth-child({member}) input"));
+        let fill = |channel: &str, value: &str| {
+            eval(editor,&format!("(()=>{{let f=document.querySelector('[aria-label={channel}]');f.value='{value}';f.dispatchEvent(new Event('input',{{bubbles:true}}));return true;}})()"));
+        };
+        fill("HEX", "00");
+        wait(
+            editor,
+            "document.querySelector('.profile-editor .primary').disabled",
+        );
+        fill("HEX", "00ff00");
+        wait(
+            editor,
+            "document.querySelector('[aria-label=G]').value==='255'",
+        );
+        fill("R", "256");
+        wait(
+            editor,
+            "document.querySelector('.profile-editor .primary').disabled",
+        );
+        fill("R", "255");
+        wait(
+            editor,
+            "document.querySelector('[aria-label=HEX]').value==='#FFFF00'",
+        );
+        fill("HEX", color);
+        click(editor, ".profile-editor .primary");
+        wait(editor, "!document.querySelector('.profile-editor')");
+    }
+    wait(
+        editor,
+        "document.querySelectorAll('.profile-line').length===2",
+    );
+    click(editor, ".profile-line .profile-move + .profile-move");
+    for window in [panel, editor] {
+        wait(window,"document.querySelector('.profile-line .name')?.textContent==='QA' && document.querySelector('.profile-line .profile-dot').style.backgroundColor==='rgb(255, 255, 255)' && document.querySelector('.profile-line:last-child .profile-dot').style.backgroundColor==='rgb(0, 0, 0)'");
+    }
+    click(editor, ".profile-edit");
+    click(editor, ".color-fields button");
+    click(editor, ".profile-editor .actions button:nth-last-child(2)");
+    click(editor, "dialog:not(.profile-editor) .danger");
+    wait(editor,"!document.querySelector('dialog') && document.querySelector('.profile-line .profile-dot').style.backgroundColor==='rgb(255, 255, 255)'");
+    println!(
+        "PASS: profile membership, order, palette, RGB and HEX, preview, cancel and both windows"
+    );
 }

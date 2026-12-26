@@ -82,16 +82,46 @@ async fn preview_dotenv(
 #[derive(serde::Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Change {
-    Move { id: String, to: String },
-    Switch { id: String, target: bool },
-    Replace { token: String },
-    Cancel { token: String },
-    Acknowledge { token: String },
-    Edit { id: String, draft: Option<Set> },
-    Duplicate { source: String, draft: Set },
+    Profile {
+        id: String,
+        draft: Option<config::Profile>,
+    },
+    MoveProfile {
+        id: String,
+        to: String,
+    },
+    Move {
+        id: String,
+        to: String,
+    },
+    Switch {
+        id: String,
+        target: bool,
+    },
+    Replace {
+        token: String,
+    },
+    Cancel {
+        token: String,
+    },
+    Acknowledge {
+        token: String,
+    },
+    Edit {
+        id: String,
+        draft: Option<Set>,
+    },
+    Duplicate {
+        source: String,
+        draft: Set,
+    },
     Disable,
-    Zsh { target: bool },
-    Forget { id: String },
+    Zsh {
+        target: bool,
+    },
+    Forget {
+        id: String,
+    },
 }
 
 #[tauri::command]
@@ -108,6 +138,8 @@ async fn change(
         let ws = guard.as_mut().map_err(|e| e.clone())?;
         let s = &mut ws.session;
         match request {
+            Change::Profile { id, draft } if manager => s.edit_profile(&id, draft),
+            Change::MoveProfile { id, to } if manager => s.move_profile(&id, &to),
             Change::Move { id, to } if manager => s.move_set(&id, &to),
             Change::Switch { id, target: true } => return s.activate(&id),
             Change::Switch { id, target: false } => s.switch(&id, false),

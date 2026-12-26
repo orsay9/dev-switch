@@ -3,6 +3,7 @@ use super::*;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    profiles: Vec<crate::config::Profile>,
     pub(super) rows: Vec<serde_json::Value>,
     pub(super) journal_error: Option<String>,
     pub(super) hosts_error: Option<String>,
@@ -180,6 +181,7 @@ impl<E: Environment> Session<E> {
             }
         }
         Ok(Snapshot {
+            profiles: self.config.profiles.clone(),
             rows,
             // 세트가 없으면 경고를 표시할 행도 없다.
             journal_error: interrupted.err().or_else(|| {
@@ -218,6 +220,7 @@ mod tests {
     #[test]
     fn counts_global_warnings_once_and_excludes_registered_keychain() {
         let mut s = Snapshot {
+            profiles: vec![],
             rows: vec![],
             journal_error: Some("journal".into()),
             hosts_error: Some("hosts".into()),
