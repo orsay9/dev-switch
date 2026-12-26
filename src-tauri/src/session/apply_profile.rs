@@ -11,6 +11,7 @@ const STALE: &str = "프로필 전환 대상이 바뀌었습니다. 다시 확�
 #[derive(PartialEq)]
 pub(super) struct ProfilePlan {
     id: String,
+    target: bool,
     on: Vec<String>,
     off: Vec<String>,
     keep: Vec<String>,
@@ -19,7 +20,7 @@ pub(super) struct ProfilePlan {
 }
 
 impl<E: Environment> Session<E> {
-    fn profile_plan(&self, id: &str) -> Result<ProfilePlan> {
+    fn profile_plan(&self, id: &str, target: bool) -> Result<ProfilePlan> {
         self.check_config()?;
         self.check_journal()?;
         let profile = self
@@ -28,17 +29,25 @@ impl<E: Environment> Session<E> {
             .iter()
             .find(|p| p.id == id)
             .ok_or(STALE)?;
+        // 다른 창에서 프로필이 바뀌었다면 이전 화면의 끄기 요청을 적용하지 않는다.
+        let wanted = if target {
+            profile.set_ids.as_slice()
+        } else if self.selected_profile.as_deref() == Some(id) {
+            &[]
+        } else {
+            return Err(STALE.into());
+        };
         let mut off: BTreeSet<_> = self
             .owned
             .iter()
-            .filter(|old| !profile.set_ids.contains(old))
+            .filter(|old| !wanted.contains(old))
             .cloned()
             .collect();
         let mut on = Vec::new();
         let mut keep = Vec::new();
         let mut hosts = Vec::new();
         let mut base = None;
-        for member in &profile.set_ids {
+        for member in wanted {
             let set = self.find(member)?;
             let enabled = match set.data {
                 Data::Hosts { .. } => {
@@ -127,6 +136,7 @@ impl<E: Environment> Session<E> {
         };
         Ok(ProfilePlan {
             id: id.into(),
+            target,
             on,
             off: off.into_iter().collect(),
             keep,
@@ -142,13 +152,14 @@ impl<E: Environment> Session<E> {
         }
     }
 
-    pub fn select_profile(&mut self, id: &str) -> Result<Option<Proposal>> {
+    pub fn switch_profile(&mut self, id: &str, target: bool) -> Result<Option<Proposal>> {
         self.choice = None;
         if self.interrupted()?.is_some() {
             return Err("먼저 중단된 전환을 확인하세요.".into());
         }
-        let plan = self.profile_plan(id)?;
-        if plan.off.is_empty() {
+        let plan = self.profile_plan(id, target)?;
+        // 명시적 끄기는 프로필이 켠 항목만 해제한다. 다른 프로필로 교체할 때만 확인한다.
+        if !target || plan.off.is_empty() {
             self.confirm_profile(plan)?;
             return Ok(None);
         }
@@ -176,7 +187,7 @@ impl<E: Environment> Session<E> {
     }
 
     pub(super) fn confirm_profile(&mut self, plan: ProfilePlan) -> Result<()> {
-        if self.interrupted()?.is_some() || self.profile_plan(&plan.id)? != plan {
+        if self.interrupted()?.is_some() || self.profile_plan(&plan.id, plan.target)? != plan {
             return Err(STALE.into());
         }
         if !plan.on.is_empty() || !plan.off.is_empty() {
@@ -185,7 +196,7 @@ impl<E: Environment> Session<E> {
         // 프로필이 켠 항목만 다음 전환에서 자동 해제할 수 있다.
         self.owned.retain(|id| plan.keep.contains(id));
         self.owned.extend(plan.on);
-        self.selected_profile = Some(plan.id);
+        self.selected_profile = plan.target.then_some(plan.id);
         Ok(())
     }
 
@@ -280,7 +291,10 @@ impl<E: Environment> Session<E> {
                     _ => {}
                 }
             }
-            if !self.profile_plan(&plan.id).is_ok_and(|new| new == *plan) {
+            if !self
+                .profile_plan(&plan.id, plan.target)
+                .is_ok_and(|new| new == *plan)
+            {
                 return Err(format!(
                     "{reason} · 설정 관리에서 중단된 전환을 확인하세요."
                 ));

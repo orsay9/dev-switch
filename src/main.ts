@@ -23,6 +23,7 @@ root.innerHTML = manager
     '<nav></nav><output></output><footer><button id="manage">설정 관리</button><button id="off">모두 끄기</button><button id="quit">종료</button></footer>';
 
 const nav = document.querySelector("nav")!;
+const setHeading = document.querySelector<HTMLElement>(".nav-meta")!;
 const hostsWarning = document.querySelector<HTMLElement>("#hosts-error")!;
 const output = document.querySelector("output")!;
 output.title = "클릭해서 닫기";
@@ -53,11 +54,21 @@ function render() {
   }
   document.querySelector("#count")!.textContent =
     rows.filter((r) => r.enabled && !r.attention).length + "개 켜짐";
+  const profileActions = { profiles, change, switchProfile, selectedProfile };
+  const expanded = nav.querySelector("details")?.open ?? true;
   nav.replaceChildren();
-  const profileActions = { profiles, change, applyProfile, selectedProfile };
   if (!manager) {
-    document.querySelector(".nav-meta span")!.textContent = profiles.length ? "전환" : "세트";
-    if (profiles.length) nav.append(profileList(rows, false, profileActions));
+    if (profiles.length) {
+      const group = element("details", "", "profile-group");
+      group.open = expanded;
+      const summary = element("summary", "프로필");
+      summary.append(element("span", String(profiles.length), "profile-count"));
+      const selected = profiles.find(p => p.id === selectedProfile);
+      if (selected) summary.append(element("span", selected.name, "collapsed-name"));
+      group.append(summary, profileList(rows, profileActions));
+      nav.append(group);
+    }
+    nav.append(setHeading);
   }
   for (const row of rows) {
     const block = element("div", "", "block");
@@ -79,7 +90,7 @@ function render() {
     block.append(line);
     nav.append(block);
   }
-  if (!nav.children.length)
+  if (!rows.length)
     nav.append(
       element(
         "p",
@@ -162,7 +173,12 @@ async function perform(run: () => Promise<void>, success: string, after?: () => 
   try {
     await run();
     after?.();
-    output.textContent = success;
+    if (success) {
+      const toast = element("span", success, "success");
+      output.replaceChildren(toast);
+      // 새 안내나 오류가 나타났다면 이전 메시지만 제거한다.
+      window.setTimeout(() => toast.remove(), 2500);
+    }
   } catch (e) {
     const error = profileEditor?.querySelector(".profile-error") ?? output;
     error.textContent = manager ? String(e) : "변경 실패 · 설정 관리에서 확인하세요.";
@@ -175,8 +191,8 @@ async function perform(run: () => Promise<void>, success: string, after?: () => 
 }
 type Proposal = { token: string; on: string; off: string[]; members: string[] };
 
-async function applyProfile(id: string, token?: string) {
-  const request = token ? { action: "replace", token } : { action: "applyprofile", id };
+async function switchProfile(id: string, target: boolean, token?: string) {
+  const request = token ? { action: "replace", token } : { action: "applyprofile", id, target };
   let plan: Proposal | null = null;
   await perform(async () => {
     plan = await invoke<Proposal | null>("change", { request });
@@ -196,7 +212,7 @@ function confirmSwitch(plan: Proposal, id: string, profile = false) {
     button("취소", () => dialog.close()),
     button("전환", () => {
       dialog.close("replace");
-      if (profile) return void applyProfile(id, plan.token);
+      if (profile) return void switchProfile(id, true, plan.token);
       void switchRequest({ action: "replace", token: plan.token }, id, true);
     }, "primary"),
   );

@@ -84,6 +84,7 @@ async fn preview_dotenv(
 enum Change {
     ApplyProfile {
         id: String,
+        target: bool,
     },
     Profile {
         id: String,
@@ -142,14 +143,14 @@ async fn change(
         let ws = guard.as_mut().map_err(|e| e.clone())?;
         let s = &mut ws.session;
         let profile = match &request {
-            Change::ApplyProfile { id } => Some(id.as_str()),
+            Change::ApplyProfile { id, .. } => Some(id.as_str()),
             Change::Replace { token } => s.pending_profile(token),
             _ => None,
         };
         if let Some(id) = profile {
             let _ = progress.emit("profile-progress", id);
             let result = match request {
-                Change::ApplyProfile { id } => s.select_profile(&id),
+                Change::ApplyProfile { id, target } => s.switch_profile(&id, target),
                 Change::Replace { token } => s.replace(token).map(|()| None),
                 _ => unreachable!(),
             };

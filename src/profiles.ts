@@ -1,4 +1,5 @@
 import { button, confirmAction, element, input, kinds, readOnly } from "./dom";
+import { orderControls } from "./ordering";
 import type { Change, Profile, Row } from "./types";
 
 const palette = [
@@ -124,16 +125,25 @@ function editProfile(rows: Row[], change: Change, profile?: Profile) {
 export type ProfileActions = {
   profiles: Profile[];
   selectedProfile: string | null;
-  applyProfile: (id: string) => void;
+  switchProfile: (id: string, target: boolean) => void;
   change: Change;
 };
 
-export function profileList(rows: Row[], manager: boolean, { profiles, change, selectedProfile, applyProfile }: ProfileActions) {
+export function profileList(
+  rows: Row[], { profiles, change, selectedProfile, switchProfile }: ProfileActions,
+  manager?: { ordering: boolean; toggle: () => void },
+) {
   const box = element("div", "", "profiles");
-  const heading = element("div", "", "list-heading");
-  heading.append(element("h2", "프로필"));
-  if (manager) heading.append(button("＋ 새 프로필", () => editProfile(rows, change), "new-profile"));
-  box.append(heading);
+  if (manager) {
+    const heading = element("div", "", "list-heading");
+    const tools = element("div", "", "profile-tools");
+    if (profiles.length > 1 || manager.ordering)
+      tools.append(button(manager.ordering ? "완료" : "순서 변경", manager.toggle, "profile-reorder"));
+    if (!manager.ordering)
+      tools.append(button("＋ 새 프로필", () => editProfile(rows, change), "new-profile"));
+    heading.append(element("h2", "프로필"), tools);
+    box.append(heading);
+  }
   for (const [index, p] of profiles.entries()) {
     const line = element("div", "", "profile-line");
     const members = rows.filter(r => p.setIds.includes(r.id));
@@ -143,24 +153,23 @@ export function profileList(rows: Row[], manager: boolean, { profiles, change, s
     line.classList.toggle("attention", problem);
     const title = element("span", p.name, "name");
     title.title = p.name + " · " + members.map(r => r.name).join(", ");
-    const apply = button("", () => applyProfile(p.id), "profile-apply");
-    apply.dataset.id = p.id;
-    apply.setAttribute("aria-current", String(selectedProfile === p.id));
-    apply.title = title.title;
     const summary = status + " · " + active + "/" + p.setIds.length;
-    apply.setAttribute("aria-label", p.name + " 프로필 적용 · " + summary);
-    apply.append(marker(p.color), title, element("small", summary, problem ? "warning" : ""),
-      element("span", selectedProfile === p.id ? "●" : "›", "profile-action"));
-    line.append(apply);
-    if (manager) {
-      for (const delta of [-1, 1]) {
-        const target = profiles[index + delta];
-        const move = button(delta === -1 ? "↑" : "↓", () => target && change({ action: "moveprofile", id: p.id, to: target.id }), "profile-move");
-        move.disabled = !target;
-        move.setAttribute("aria-label", p.name + (delta === -1 ? " 위로" : " 아래로"));
-        line.append(move);
-      }
-      line.append(button("편집", () => editProfile(rows, change, p), "profile-edit"));
+    const info = element("small", summary, problem ? "warning" : "");
+    if (manager?.ordering) {
+      line.append(marker(p.color), title, info);
+      orderControls(line, index, profiles, change, "moveprofile");
+    } else {
+      const current = selectedProfile === p.id;
+      const turnOff = current && !problem && active === p.setIds.length;
+      const apply = button("", () => switchProfile(p.id, !turnOff), "profile-apply");
+      apply.dataset.id = p.id;
+      apply.setAttribute("aria-current", String(current));
+      apply.setAttribute("aria-label", p.name + (turnOff ? " 프로필 끄기" : " 프로필 적용") + " · " + summary);
+      apply.title = turnOff ? "이 프로필로 켠 세트만 끄기" : title.title;
+      apply.append(marker(p.color), title, info,
+        element("span", turnOff ? "끄기" : "›", "profile-action"));
+      line.append(apply);
+      if (manager) line.append(button("편집", () => editProfile(rows, change, p), "profile-edit"));
     }
     box.append(line);
   }
