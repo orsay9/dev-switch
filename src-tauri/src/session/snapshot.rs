@@ -152,15 +152,44 @@ impl<E: Environment> Session<E> {
                 "editLocked":active.is_some() || (!set.locked() && journal_error.is_some())
             }));
         }
+        let interrupted = self.interrupted();
+        if let Ok(Some(record)) = &interrupted {
+            for row in &mut rows {
+                let id = row["id"].as_str().unwrap();
+                if record.affects(id) {
+                    let step = if id == record.on {
+                        "켜려던 세트"
+                    } else {
+                        "끄려던 세트"
+                    };
+                    let previous = row["message"].as_str().unwrap_or_default();
+                    let status = if row["attention"] == true {
+                        "적용 상태 미확인"
+                    } else if row["enabled"] == true {
+                        "현재 켜짐"
+                    } else {
+                        "현재 꺼짐"
+                    };
+                    row["message"] = format!(
+                        "전환 중단 · {step} · {status}. 관련 세트를 확인한 뒤 필요하면 다시 켜세요. {previous}"
+                    ).into();
+                    row["attention"] = true.into();
+                    row["editLocked"] = true.into();
+                    row["interrupted"] = record.token.clone().into();
+                }
+            }
+        }
         Ok(Snapshot {
             rows,
             // 세트가 없으면 경고를 표시할 행도 없다.
-            journal_error: journal_error.filter(|_| {
-                !self
-                    .config
-                    .sets
-                    .iter()
-                    .any(|s| matches!(s.data, Data::Environment { .. }) && !s.locked())
+            journal_error: interrupted.err().or_else(|| {
+                journal_error.filter(|_| {
+                    !self
+                        .config
+                        .sets
+                        .iter()
+                        .any(|s| matches!(s.data, Data::Environment { .. }) && !s.locked())
+                })
             }),
             hosts_error: hosts.err().filter(|_| !self.has_hosts_sets()),
             proxy_error: pending.err().or_else(|| {

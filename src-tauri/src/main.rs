@@ -84,6 +84,9 @@ async fn preview_dotenv(
 enum Change {
     Move { id: String, to: String },
     Switch { id: String, target: bool },
+    Replace { token: String },
+    Cancel { token: String },
+    Acknowledge { token: String },
     Edit { id: String, draft: Option<Set> },
     Duplicate { source: String, draft: Set },
     Disable,
@@ -97,7 +100,7 @@ async fn change(
     window: tauri::WebviewWindow,
     state: State<'_, Shared>,
     request: Change,
-) -> Result<()> {
+) -> Result<Option<session::Proposal>> {
     let manager = window.label() == "manager";
     // 대기는 비동기로 하고, 획득한 잠금은 실제 변경이 끝날 때까지 작업 스레드가 소유한다.
     let mut guard = Arc::clone(state.inner()).lock_owned().await;
@@ -106,14 +109,22 @@ async fn change(
         let s = &mut ws.session;
         match request {
             Change::Move { id, to } if manager => s.move_set(&id, &to),
-            Change::Switch { id, target } => s.switch(&id, target),
+            Change::Switch { id, target: true } => return s.activate(&id),
+            Change::Switch { id, target: false } => s.switch(&id, false),
+            Change::Replace { token } => s.replace(token),
+            Change::Cancel { token } => {
+                s.cancel_choice(&token);
+                Ok(())
+            }
+            Change::Acknowledge { token } if manager => s.acknowledge(&token),
             Change::Edit { id, draft } if manager => s.edit(id, draft),
             Change::Duplicate { source, draft } if manager => s.duplicate(&source, draft),
             Change::Disable => s.disable_all(),
             Change::Zsh { target } if manager => s.configure_zsh(&ws.home, target),
             Change::Forget { id } => s.forget(&id),
             _ => Err("설정 관리에서만 가능합니다.".into()),
-        }
+        }?;
+        Ok(None)
     })
     .await
     .map_err(|_| WORKER_ERROR)?;

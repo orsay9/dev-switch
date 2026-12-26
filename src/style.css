@@ -518,3 +518,28 @@ dialog.dotenv {
 .dotenv li span { color: #63776f; }
 .dotenv .actions { margin-top: 16px; }
 .dotenv .actions button:first-child { margin-right: auto; }
+
+dialog.replacement[open] {
+  box-sizing: border-box;
+  width: min(360px, 92vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  color: #203731;
+  overflow-wrap: anywhere;
+}
+.replacement h2 { font-size: 17px; }
+.replacement small { margin: 17px 0 6px; color: #53665f; font-weight: 600; }
+.replacement ul, .replacement strong {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #f4f7f6;
+  overflow: auto;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+.replacement ul { list-style: none; }
+.replacement li + li { margin-top: 5px; }
+.replacement strong { background: #e3f4eb; color: var(--green); }
+.replacement .actions { margin-top: 20px; }

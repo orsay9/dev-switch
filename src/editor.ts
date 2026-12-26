@@ -247,6 +247,15 @@ function updateStatus(article: HTMLElement, row: Row, { switchSet, change }: Act
   testing.replaceChildren();
   if (row.message && (!locked(row) || row.attention))
     testing.append(element("p", row.message, "warning"));
+  if (row.interrupted) {
+    testing.append(button("전환 상태 확인 완료…", () =>
+      confirmAction(
+        "관련 세트의 전환 중단 알림을 함께 지울까요? 현재 설정과 각 세트의 복원 기록은 유지됩니다.",
+        "알림 지우기",
+        () => change({ action: "acknowledge", token: row.interrupted }),
+      ),
+    ));
+  }
   if (row.attention && row.kind !== "environment" && row.enabled)
     testing.append(button("해제 재시도", () => switchSet(row)));
   if (row.attention && row.kind === "environment" && row.enabled) {
