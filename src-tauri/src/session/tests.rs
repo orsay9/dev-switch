@@ -1221,3 +1221,119 @@ fn proxy_chain_is_rejected_in_both_orders_and_non_ipv4_stays_inactive() {
         assert!(!s.has_records());
     }
 }
+
+#[test]
+fn duplicate_keeps_redacted_values_without_sharing_session_records() {
+    let (dir, mut s) = fixture();
+    let original = set("dev", &[("A", "  local \r\n"), ("B", "")]);
+    s.edit("dev".into(), Some(original.clone())).unwrap();
+    s.switch("dev", true).unwrap();
+    let before = fs::read(dir.path().join("recovery.json")).unwrap();
+    let copy: Set = serde_json::from_value(serde_json::json!({
+        "id":"qa","name":"QA","kind":"environment","variables":[
+            {"source":"keepPlain","key":"A"},{"source":"keepPlain","key":"B"},
+            {"source":"plain","key":"ADDED","value":"옮긴 값"}
+        ]
+    }))
+    .unwrap();
+    assert!(s.duplicate("missing", copy.clone()).is_err());
+    s.duplicate("dev", copy.clone()).unwrap();
+    assert!(s.duplicate("dev", copy).is_err());
+    assert_eq!(fs::read(dir.path().join("recovery.json")).unwrap(), before);
+    let env = s.env.clone();
+    drop(s);
+    let mut s = Session::open(dir.path().to_owned(), env).unwrap();
+    let rows = s.rows().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["enabled"], true);
+    assert_eq!(rows[1]["enabled"], false);
+    assert_eq!(rows[1]["id"], "qa");
+    assert!(!serde_json::to_string(&rows).unwrap().contains("옮긴 값"));
+    for key in ["A", "B"] {
+        assert_eq!(
+            s.plain_value("qa", key).unwrap(),
+            original.plain_value(key).unwrap()
+        );
+    }
+    s.edit("qa".into(), Some(set("qa", &[("A", "other")])))
+        .unwrap();
+    s.edit("qa".into(), None).unwrap();
+    assert!(s.find("dev").unwrap() == &original);
+    s.switch("dev", false).unwrap();
+    assert!(s.env.values.borrow().is_empty());
+}
+
+#[test]
+fn duplicate_mixed_set_never_inherits_a_keychain_reference() {
+    let (_dir, mut s) = fixture();
+    s.edit("".into(), Some(secret_set("legacy", ""))).unwrap();
+    s.secret("legacy", "API_TOKEN", secrets::Operation::Add)
+        .unwrap();
+    let mut injected = s.find("legacy").unwrap().clone();
+    injected.id = "injected".into();
+    assert!(s.duplicate("legacy", injected).is_err());
+    let mut draft = secret_set("copy", "");
+    if let Data::Environment { variables } = &mut draft.data {
+        variables[0] = Variable::KeepPlain {
+            key: "REGION".into(),
+        };
+    }
+    assert!(s.duplicate("dev", draft.clone()).is_err());
+    s.duplicate("legacy", draft).unwrap();
+    let rows = s.rows().unwrap();
+    let secret = &rows[2]["data"]["variables"][1];
+    assert_eq!(secret["state"], "empty");
+    assert!(secret["account"].is_null());
+    assert_eq!(s.plain_value("copy", "REGION").unwrap(), "local");
+    assert!(s.plain_value("copy", "API_TOKEN").is_err());
+    assert_eq!(s.vault.items.len(), 1);
+    s.secret("copy", "API_TOKEN", secrets::Operation::Add)
+        .unwrap();
+    assert_eq!(s.vault.items.len(), 2);
+    s.secret("copy", "API_TOKEN", secrets::Operation::Remove)
+        .unwrap();
+    s.edit("copy".into(), None).unwrap();
+    assert_eq!(s.rows().unwrap()[1], rows[1]);
+}
+
+#[test]
+fn duplicate_preserves_hosts_and_proxy_definitions_and_rejects_stale_writes() {
+    let (dir, mut s) = fixture();
+    for (source, data) in [
+        (
+            "hosts",
+            Data::Hosts {
+                content: "# local\r\n127.0.0.1  api.test\r\n".into(),
+            },
+        ),
+        (
+            "proxy",
+            Data::Proxy {
+                all_programs: false,
+                program: "app.test".into(),
+                vip: "db.test".into(),
+                port: 3306,
+                target: "[2001:db8::10]:13306".parse().unwrap(),
+            },
+        ),
+    ] {
+        let original = Set {
+            id: source.into(),
+            name: source.into(),
+            data,
+        };
+        s.edit("".into(), Some(original.clone())).unwrap();
+        let mut draft = original.clone();
+        draft.id.push_str("-copy");
+        s.duplicate(source, draft.clone()).unwrap();
+        assert!(s.find(&draft.id).unwrap().data == original.data);
+    }
+    assert!(!s.has_records());
+    let before = s.config.clone();
+    let file = dir.path().join("config.json");
+    let different = br#"{"version":1,"sets":[]}"#;
+    fs::write(&file, different).unwrap();
+    assert!(s.duplicate("dev", set("fail", &[("A", "")])).is_err());
+    assert!(s.config == before);
+    assert_eq!(fs::read(file).unwrap(), different);
+}

@@ -84,7 +84,7 @@ function render() {
     renderDashboard(article, rows, warnings, { change, select, switchSet });
   } else {
     renderEditor(article, rows.find(r => r.id === selected), {
-      change, switchSet, output, perform,
+      change, switchSet, output, perform, render,
       saved(id) {
         selected = id;
         resetEditor();

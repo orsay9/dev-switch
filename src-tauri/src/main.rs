@@ -25,17 +25,26 @@ const WORKER_ERROR: &str = "작업 중 오류가 발생했습니다. 앱을 다�
 const BUSY: &str = "다른 작업이 진행 중입니다. 다시 시도하세요.";
 
 #[tauri::command]
-async fn snapshot(state: State<'_, Shared>) -> Result<session::Snapshot> {
+async fn snapshot(app: AppHandle, state: State<'_, Shared>) -> Result<session::Snapshot> {
     // 오래 걸리는 인증 뒤에 창별 조회를 쌓지 않는다.
     let guard = Arc::clone(state.inner())
         .try_lock_owned()
         .map_err(|_| "SESSION_BUSY")?;
+    let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let ws = guard.as_ref().map_err(Clone::clone)?;
-        ws.session.snapshot(&ws.home)
+        let result = guard
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|ws| ws.session.snapshot(&ws.home));
+        // 잠금을 놓기 전에 표시 요청만 순서대로 보낸다. AppKit 작업은 기다리지 않는다.
+        tray::update(&handle, result.as_ref().ok());
+        result
     })
     .await
-    .map_err(|_| WORKER_ERROR)?
+    .map_err(|_| {
+        tray::update(&app, None);
+        WORKER_ERROR
+    })?
 }
 
 // 상태 갱신이나 메뉴 막대 조회에는 평문을 보내지 않는다.
@@ -58,12 +67,25 @@ async fn plain_value(
     .map_err(|_| WORKER_ERROR)?
 }
 
+#[tauri::command]
+async fn preview_dotenv(
+    window: tauri::WebviewWindow,
+    text: String,
+    existing: Vec<String>,
+) -> Result<Vec<session::dotenv::Entry>> {
+    if window.label() != "manager" {
+        return Err("설정 관리에서만 가능합니다.".into());
+    }
+    session::dotenv::parse(&text, &existing)
+}
+
 #[derive(serde::Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 enum Change {
     Move { id: String, to: String },
     Switch { id: String, target: bool },
     Edit { id: String, draft: Option<Set> },
+    Duplicate { source: String, draft: Set },
     Disable,
     Zsh { target: bool },
     Forget { id: String },
@@ -86,6 +108,7 @@ async fn change(
             Change::Move { id, to } if manager => s.move_set(&id, &to),
             Change::Switch { id, target } => s.switch(&id, target),
             Change::Edit { id, draft } if manager => s.edit(id, draft),
+            Change::Duplicate { source, draft } if manager => s.duplicate(&source, draft),
             Change::Disable => s.disable_all(),
             Change::Zsh { target } if manager => s.configure_zsh(&ws.home, target),
             Change::Forget { id } => s.forget(&id),
@@ -256,6 +279,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             snapshot,
             plain_value,
+            preview_dotenv,
             change,
             secret,
             open_keychain_access,

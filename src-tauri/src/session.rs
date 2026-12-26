@@ -1,3 +1,4 @@
+pub mod dotenv;
 mod snapshot;
 mod variables;
 pub use snapshot::Snapshot;
@@ -170,6 +171,18 @@ impl<E: Environment> Session<E> {
         self.config.move_set(&self.path.join("config.json"), id, to)
     }
 
+    pub fn duplicate(&mut self, source: &str, mut draft: Set) -> Result<()> {
+        let original = self.find(source)?;
+        if matches!(original.data, Data::RetiredTcp { .. })
+            || std::mem::discriminant(&original.data) != std::mem::discriminant(&draft.data)
+        {
+            return Err("복제할 세트의 종류를 확인하세요.".into());
+        }
+        // 원본에서 미열람 일반 값만 가져온다. 새 세트 저장 경로에는 기존 Keychain 참조를 넘기지 않는다.
+        secrets::resolve_plain(Some(original), &mut draft)?;
+        self.edit(String::new(), Some(draft))
+    }
+
     pub fn edit(&mut self, id: String, mut draft: Option<Set>) -> Result<()> {
         let mut next = self.config.clone();
         let old = if id.is_empty() {
@@ -179,6 +192,9 @@ impl<E: Environment> Session<E> {
         };
         if old.is_some_and(|set| matches!(set.data, Data::Environment { .. }) && !set.locked()) {
             self.check_journal()?;
+        }
+        if let Some(set) = &mut draft {
+            secrets::resolve_plain(old, set)?;
         }
         secrets::prepare(old, &mut draft)?;
         if let Some(set) = &draft {

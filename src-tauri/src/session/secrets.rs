@@ -138,6 +138,23 @@ pub(super) fn validate(set: &Set) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn resolve_plain(source: Option<&Set>, draft: &mut Set) -> Result<()> {
+    if let Data::Environment { variables } = &mut draft.data {
+        for v in variables {
+            if let Variable::KeepPlain { key } = v {
+                let value = source
+                    .ok_or("기존 세트를 찾을 수 없습니다.")?
+                    .plain_value(key)?;
+                *v = Variable::Plain {
+                    key: std::mem::take(key),
+                    value: value.to_owned(),
+                };
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(old: Option<&Set>, draft: &mut Option<Set>) -> Result<()> {
     let mut refs: BTreeMap<_, _> = old.into_iter().flat_map(secrets).collect();
     if let Some(Set {
@@ -146,23 +163,11 @@ pub(super) fn prepare(old: Option<&Set>, draft: &mut Option<Set>) -> Result<()> 
     }) = draft
     {
         for v in variables {
-            match v {
-                Variable::KeepPlain { key } => {
-                    let value = old
-                        .ok_or("기존 세트를 찾을 수 없습니다.")?
-                        .plain_value(key)?;
-                    *v = Variable::Plain {
-                        key: std::mem::take(key),
-                        value: value.to_owned(),
-                    };
+            if let Variable::Keychain { key, secret_ref } = v {
+                if !secret_ref.is_empty() {
+                    return Err("외부 Keychain 참조를 지정할 수 없습니다.".into());
                 }
-                Variable::Keychain { key, secret_ref } => {
-                    if !secret_ref.is_empty() {
-                        return Err("외부 Keychain 참조를 지정할 수 없습니다.".into());
-                    }
-                    *secret_ref = refs.remove(key.as_str()).unwrap_or(EMPTY).into();
-                }
-                Variable::Plain { .. } => {}
+                *secret_ref = refs.remove(key.as_str()).unwrap_or(EMPTY).into();
             }
         }
     }

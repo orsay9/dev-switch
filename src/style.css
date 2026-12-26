@@ -473,3 +473,48 @@ article > .set-help { margin: 10px 0; color: #526860; }
 .cleanup ol { padding-left: 20px; }
 .cleanup code { user-select: text; overflow-wrap: anywhere; }
 #upgrade-zsh { margin-top: 4px; font-size: 12px; }
+
+.copy-notice {
+  color: var(--green);
+  background: #eff6f2;
+  padding: 8px 12px;
+  border-radius: 8px;
+  margin: 0 0 12px;
+}
+.import-env {
+  margin-left: 8px;
+  color: var(--green);
+}
+dialog.dotenv {
+  width: min(460px, 76vw);
+  max-width: none;
+}
+.dotenv p {
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 10px 0;
+}
+.dotenv .warning { color: #ac462c; }
+.dotenv textarea, .dotenv ol {
+  box-sizing: border-box;
+  height: min(30vh, 220px);
+  min-height: 100px;
+}
+.dotenv ol {
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.dotenv li {
+  display: grid;
+  grid-template-columns: 3em 1fr auto;
+  gap: 10px;
+  padding: 9px 12px;
+  background: #f8faf9;
+  overflow-wrap: anywhere;
+}
+.dotenv li + li { border-top: 1px solid var(--line); }
+.dotenv li span { color: #63776f; }
+.dotenv .actions { margin-top: 16px; }
+.dotenv .actions button:first-child { margin-right: auto; }

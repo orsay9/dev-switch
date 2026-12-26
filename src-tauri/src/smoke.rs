@@ -65,6 +65,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             wait(&editor, "!!document.querySelector('.dashboard') && !document.querySelector('#mode, fieldset')");
             assert!(editor.is_visible().unwrap() && !panel.is_visible().unwrap());
             if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "first" {
+                check_tray(&editor, "모두 꺼짐");
                 check_hosts_warning(&dir, &editor, &panel);
             }
             check_dock(&editor, true);
@@ -86,7 +87,23 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             check_dock(&editor, true);
             assert!(!panel.is_visible().unwrap() && panel_presented(&panel, false));
             if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "restart" {
-                wait(&editor,"Array.from(document.querySelectorAll('.open-set .name'),n=>n.textContent).join('|')==='Local API|Session|VIP|Vault' && document.querySelector('#count').textContent==='1개 켜짐'");
+                wait(&editor,"Array.from(document.querySelectorAll('.open-set .name'),n=>n.textContent).join('|')==='Local API|Session|VIP|Vault|Copy' && document.querySelector('#count').textContent==='1개 켜짐'");
+                click(&editor, ".set-line:last-child .open-set");
+                wait(
+                    &editor,
+                    "document.querySelectorAll('.pair textarea.masked').length===4",
+                );
+                click(&editor, ".pair:nth-child(3) .plain-visibility");
+                wait(
+                    &editor,
+                    "document.querySelector('.pair:nth-child(3) textarea').value==='  가😀=x#y  '",
+                );
+                click(&editor, ".pair .plain-visibility");
+                wait(
+                    &editor,
+                    "document.querySelector('.pair textarea').value==='changed placeholder'",
+                );
+                println!("PASS: restart retained copied and imported values");
                 wait(&panel, "document.querySelector('.toggle[aria-label=\"Local API\"]')?.getAttribute('aria-checked')==='true' && document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='false'");
                 click(&panel, "#off");
                 wait(
@@ -160,6 +177,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             wait(&editor, "document.querySelector('.pair textarea').readOnly && document.querySelector('.pair textarea').value==='changed placeholder'");
             click(&editor, ".plain-visibility");
             check_masked(&editor);
+            check_tray(&editor, "1개 켜짐");
             let recovery = dir.join("session/recovery.json");
             let original = std::fs::read(&recovery).unwrap();
             std::fs::write(&recovery, "{}").unwrap();
@@ -174,6 +192,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &panel,
                 "document.querySelector('output').textContent.includes('변경 실패')",
             );
+            check_tray(&panel, "확인 필요 1건 · 0개 켜짐");
             assert_eq!(std::fs::read(&recovery).unwrap(), b"{}");
             std::fs::write(&recovery, original).unwrap();
             tauri::Emitter::emit(&handle, "changed", ()).unwrap();
@@ -189,6 +208,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &editor,
                 "!document.querySelector('.pair textarea').readOnly",
             );
+            check_tray(&editor, "모두 꺼짐");
             println!("PASS: Mac session, save, toggle, restore (memory)");
             click(&editor, "#add");
             eval(&editor,"document.querySelector('.title input').value='Local API';document.querySelector('select').value='hosts';document.querySelector('select').dispatchEvent(new Event('change'));document.querySelector('textarea').value='127.0.0.1 smoke.test';true");
@@ -239,6 +259,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             wait(&editor, "!!document.querySelector('.register')");
             click(&editor, ".register");
             wait(&editor, "!!document.querySelector('.replace') && !document.querySelector('.testing button') && document.querySelector('details input:last-of-type').value.length===64");
+            check_tray(&editor, "모두 꺼짐");
             click(&editor, ".secret > details > summary");
             click(&editor, ".access-guide summary");
             wait(&editor, "document.querySelector('.access-guide').innerText.includes('DevSwitch · API_TOKEN')");
@@ -254,6 +275,9 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             );
             wait(&panel, "document.querySelectorAll('.toggle').length===2 && document.querySelector('.summary.keychain .name')?.textContent==='Vault' && document.querySelector('.summary.keychain .state').textContent==='등록됨' && !document.body.innerText.includes('API_TOKEN') && !document.querySelector('.summary button')");
             check_keychain_draft(&dir, &editor, &panel);
+            click(&editor, ".duplicate");
+            wait(&editor, "document.querySelector('.secret input').value==='API_TOKEN' && !document.querySelector('.secret details,.register,.replace,.unregister,.title .toggle')");
+            click(&editor, ".cancel-copy");
             click(&editor, ".unregister");
             wait(
                     &editor,
@@ -339,6 +363,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.querySelector('#count').textContent==='0개 켜짐'",
             );
             println!("PASS: dashboard filters, ordering, edits, disable all and Escape");
+            check_copy_import(&editor, &panel);
 
             tray_click(&panel, true);
             click(&panel, ".toggle[aria-label=\"Local API\"]");
@@ -380,12 +405,14 @@ fn check_hosts_warning(dir: &std::path::Path, editor: &WebviewWindow, panel: &We
         panel,
         "document.querySelector('output').textContent.includes('변경 실패')",
     );
+    check_tray(panel, "확인 필요 1건 · 0개 켜짐");
     assert!(marker.exists());
     std::fs::remove_file(alias).unwrap();
     click(panel, "#off");
     for window in [editor, panel] {
         wait(window, "document.querySelector('#proxy-error').hidden");
     }
+    check_tray(panel, "모두 꺼짐");
     assert!(!marker.exists());
     println!(
         "PASS: unresolved VIP without a set, failed query and verified recovery in both windows"
@@ -397,6 +424,7 @@ fn check_hosts_warning(dir: &std::path::Path, editor: &WebviewWindow, panel: &We
         wait(window, "document.querySelector('#hosts-error:not([hidden])')?.textContent.includes('소유 기록') && !document.querySelector('.block')");
     }
     wait(editor, "document.querySelector('.stats .all strong').textContent==='0' && document.querySelector('.stats .issues strong').textContent==='1'");
+    check_tray(editor, "확인 필요 1건 · 0개 켜짐");
     click(editor, ".stats .issues");
     wait(editor, "document.querySelector('.set-list').innerText.includes('소유 기록') && !document.querySelector('.set-list .empty')");
     click(panel, "#off");
@@ -409,6 +437,7 @@ fn check_hosts_warning(dir: &std::path::Path, editor: &WebviewWindow, panel: &We
     }
     wait(editor, "document.querySelector('.stats .issues strong').textContent==='0' && !!document.querySelector('.set-list .empty')");
     click(editor, ".stats .all");
+    check_tray(editor, "모두 꺼짐");
     println!("PASS: both windows warn about an unowned Hosts block without sets");
 }
 
@@ -534,6 +563,34 @@ fn panel_presented(panel: &WebviewWindow, open: bool) -> bool {
     rx.recv_timeout(Duration::from_secs(3)).unwrap()
 }
 
+// WebView의 표시와 별개로 실제 NSStatusBarButton에 적용된 상태를 확인한다.
+fn check_tray(window: &WebviewWindow, expected: &str) {
+    let tray = window.app_handle().tray_by_id("devswitch").unwrap();
+    let start = Instant::now();
+    let expected = format!("DevSwitch · {expected}");
+    loop {
+        let tooltip = tray
+            .with_inner_tray_icon(|inner| {
+                let mtm = objc2_foundation::MainThreadMarker::new().unwrap();
+                inner
+                    .ns_status_item()?
+                    .button(mtm)?
+                    .toolTip()
+                    .map(|t| t.to_string())
+            })
+            .unwrap();
+        if tooltip.as_ref() == Some(&expected) {
+            assert!(tray.icon_is_template().unwrap());
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "tray did not reach {expected}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 // 합성 이벤트는 앱 자신의 상태 막대 창으로만 전달한다. 전역 마우스는 이동하지 않는다.
 fn tray_click(panel: &WebviewWindow, open: bool) {
     use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
@@ -652,6 +709,7 @@ fn check_authorization_wait(
     assert_eq!(eval(editor, "window.queued"), "false");
     panel.eval(r#"window.__TAURI_INTERNALS__.invoke("quit").catch(e=>window.quitBusy=String(e).includes("진행 중"))"#).unwrap();
     wait(panel, "window.quitBusy===true");
+    check_tray(panel, "1개 켜짐");
     assert!(start.elapsed() < Duration::from_secs(4));
     std::fs::remove_file(hold).unwrap();
     wait(editor, "window.queued===true");
@@ -681,6 +739,7 @@ fn check_keychain_draft(dir: &std::path::Path, editor: &WebviewWindow, panel: &W
     notify();
     wait(editor,"document.querySelector('.secret').innerText.includes('항목 없음') && !!document.querySelector('.secret .register') && !document.querySelector('.secret details')");
     assert_eq!(eval(editor, draft), "true", "lost draft on missing");
+    check_tray(editor, "확인 필요 1건 · 0개 켜짐");
     click(editor, ".secret .register");
     wait(
         editor,
@@ -724,6 +783,70 @@ fn check_keychain_draft(dir: &std::path::Path, editor: &WebviewWindow, panel: &W
     click(editor, "nav .keychain .pick");
     wait(editor,"document.querySelector('.title input')?.value==='Vault' && !!document.querySelector('.unregister')");
     println!("PASS: live Keychain updates, draft name and rows, reopen, save and discard");
+}
+
+fn check_copy_import(editor: &WebviewWindow, panel: &WebviewWindow) {
+    wait(editor, "document.querySelector('#count').textContent==='0개 켜짐' && document.querySelector('.set-line:nth-child(2) .toggle')?.getAttribute('aria-checked')==='false'");
+    click(editor, ".set-line:nth-child(2) .open-set");
+    wait(
+        editor,
+        "document.querySelector('.title input').value==='Session'",
+    );
+    eval(editor, "document.querySelector('.title input').value='Draft';document.querySelector('.title input').dispatchEvent(new Event('input',{bubbles:true}));true");
+    click(editor, ".duplicate");
+    click(editor, "dialog button");
+    wait(editor, "document.querySelector('.title input').value==='Draft' && !document.querySelector('dialog')");
+    click(editor, ".duplicate");
+    click(editor, "dialog .danger");
+    click(editor, ".cancel-copy");
+    wait(editor, "document.querySelector('.title input').value==='Session' && !document.querySelector('dialog')");
+    click(editor, ".title .toggle");
+    wait(editor, "document.querySelector('.import-env').disabled && document.querySelector('.title .toggle')?.getAttribute('aria-checked')==='true' && document.querySelector('#count').textContent==='1개 켜짐'");
+    click(editor, ".duplicate");
+    wait(editor, "!document.querySelector('.import-env').disabled && !document.querySelector('.title .toggle,.actions .danger')");
+    eval(
+        editor,
+        "document.querySelector('.title input').value='Copy';true",
+    );
+    let paste = || {
+        click(editor, ".import-env");
+        eval(
+            editor,
+            r##"document.querySelector('.dotenv textarea').value="# comment\nEXTRA='  가😀=x#y  '\nEMPTY=";true"##,
+        );
+        click(editor, ".dotenv .primary");
+        wait(editor, "document.querySelectorAll('.dotenv li').length===2 && !document.querySelector('.dotenv textarea') && !document.querySelector('.dotenv').innerText.includes('가😀')");
+    };
+    paste();
+    click(editor, ".dotenv button");
+    wait(editor, "!document.querySelector('dialog') && document.querySelectorAll('.pair').length===2 && document.querySelector('.title input').value==='Copy'");
+    paste();
+    click(editor, ".dotenv .primary");
+    wait(editor, "document.querySelectorAll('.pair textarea.masked').length===4 && !document.querySelector('dialog')");
+    wait(editor, "document.querySelectorAll('.pick').length===4");
+    click(editor, ".import-env");
+    eval(
+        editor,
+        r#"document.querySelector('.dotenv textarea').value='NEW=ok\nEXTRA=simulated-value';true"#,
+    );
+    click(editor, ".dotenv .primary");
+    wait(editor, "document.querySelector('.dotenv .warning').innerText.includes('2행') && !document.querySelector('.dotenv .warning').innerText.includes('simulated-value')");
+    click(editor, ".dotenv button");
+    wait(editor, "!document.querySelector('dialog')");
+    click(editor, "article .primary");
+    wait(editor, "!document.querySelector('main').inert");
+    wait(editor, "document.querySelectorAll('.pick').length===5 && document.querySelector('.selected .name')?.textContent==='Copy' && document.querySelector('#count').textContent==='1개 켜짐'");
+    tray_click(panel, true);
+    wait(panel, "document.querySelector('.toggle[aria-label=Copy]')?.getAttribute('aria-checked')==='false' && document.querySelector('.toggle[aria-label=Session]').getAttribute('aria-checked')==='true'");
+    click(panel, "#off");
+    wait(
+        panel,
+        "document.querySelector('#count').textContent==='0개 켜짐'",
+    );
+    click(panel, "#manage");
+    wait(editor, "document.hasFocus()");
+    click(editor, "#home");
+    println!("PASS: active set copy, dirty draft, masked .env preview, cancel, duplicate key and separate save");
 }
 
 fn check_new_variables(editor: &WebviewWindow) {
