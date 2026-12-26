@@ -4,7 +4,7 @@
 
 ## 개발 환경
 
-저장소 루트에서 실행한다. macOS, Xcode Command Line Tools, stable Rust(Cargo), Node.js와 npm이 필요하다. 검증 환경은 macOS 27.2.1 arm64, Rust 1.100.1, Node 26.5.0, npm 11.17.0이다.
+저장소 루트에서 실행한다. macOS, Xcode Command Line Tools, stable Rust(Cargo), Node.js 22.12 이상과 npm이 필요하다. v0.2.0 화면을 확인한 빌드 환경은 macOS 27.3 arm64, Rust 1.100.1, Node 26.5.0, npm 11.17.0이다.
 
 ```sh
 npm ci
@@ -74,6 +74,12 @@ APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app --features smoke -
 전환 창은 클릭 전 아이콘 위치를 기준으로 검사한다. 창이 열렸을 때 AppKit의 활성 Space와 실제 노출 상태를 확인하고, 닫혔을 때 부모 패널이 분리됐는지 검사한다. 기본 smoke 검사는 다른 앱을 전체 화면으로 만들지 않는다. 별도 전체 화면 검사에서는 관리 창을 열어 둔 경우와 닫은 경우를 모두 확인한다. 다른 앱을 전체 화면으로 전환한 뒤 메뉴 막대 아이콘을 눌러 원래 화면이 유지되고 같은 모니터의 아이콘 아래에 전환 창이 보이는지 확인한다. 다시 클릭하거나 Escape로 닫은 뒤 일반 데스크톱에서도 반복한다.
 
 세트 복제 검사는 원본의 미저장 편집 경고, 켜진 일반 변수 세트의 복제, Keychain 등록 정보 제외를 다룬다. 복제 초안에서 `.env` 미리보기·취소·중복 검사를 거쳐 저장한다. 전환 창을 다시 열어 원본과 복사본의 상태를 대조하고 재시작 후 한글·이모지·공백이 있는 값과 원본의 미열람 값을 확인한다.
+
+### 배포 전 문서와 화면 확인
+
+- 화면이나 사용 순서가 달라졌다면 [README](../README.md)와 [사용 가이드](USAGE.md)의 버튼 이름, 예시, 설정 호환성을 배포할 버전과 대조한다.
+- [대시보드](images/manager.png)와 [메뉴 막대](images/switcher.png)는 같은 모의 데이터와 적용 상태로 캡처한다. [프로필 편집](images/profile-editor.png)과 [전환 확인](images/profile-switch.png)도 해당 예시의 구성과 일치하는지 확인한다. 실제 사용자 설정이나 비밀값은 사용하지 않는다.
+- GitHub에서 이미지와 상대 링크가 열리는지, 안내한 순서대로 전환하면 예시와 같은 세트가 유지되거나 해제되는지 확인한다.
 
 ## 개인용 빌드와 macOS 배포
 
