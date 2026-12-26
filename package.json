@@ -10,7 +10,9 @@
     "test:clean": "node --test scripts/clean.test.mjs",
     "check": "tsc --noEmit",
     "build": "npm run check && vite build",
-    "build:mac": "APPLE_SIGNING_IDENTITY=- tauri build --bundles app && codesign --verify --deep --strict src-tauri/target/release/bundle/macos/DevSwitch.app",
+    "build:mac": "APPLE_SIGNING_IDENTITY=- tauri build --bundles app -- --locked && npm run verify:mac",
+    "package:mac": "CI=true APPLE_SIGNING_IDENTITY=- tauri build --bundles app,dmg -- --locked && npm run verify:mac",
+    "verify:mac": "codesign --verify --deep --strict src-tauri/target/release/bundle/macos/DevSwitch.app",
     "tauri": "tauri"
   },
   "devDependencies": {

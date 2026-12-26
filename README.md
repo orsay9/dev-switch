@@ -29,6 +29,10 @@ open src-tauri/target/release/bundle/macos/DevSwitch.app
 
 `build:mac`은 로컬용 앱 번들에 ad-hoc 서명하고 무결성을 검증합니다. Apple 공증은 포함하지 않습니다.
 
+**이 Mac에서 계속 사용하는 경우** 신뢰하는 버전의 소스로 위 명령을 실행하면 매번 DMG를 내려받을 필요가 없습니다. 기존 앱을 교체하려면 편집 내용을 저장하고 메뉴 막대에서 **종료**한 뒤 Finder에서 `src-tauri/target/release/bundle/macos/DevSwitch.app`만 응용 프로그램 폴더에 복사합니다. 설정 폴더는 그대로 둡니다. 종료 시 Proxy 연결이 끊기므로 필요한 세트는 다시 켜 주세요.
+
+**GitHub에서 설치하는 경우** [릴리스](https://github.com/orsay9/dev-switch/releases)의 Apple Silicon용 DMG를 사용합니다. 공증되지 않은 다운로드에는 [macOS 보안 경고](https://support.apple.com/ko-kr/102445)가 표시될 수 있습니다. 로컬 빌드도 모든 보안 확인을 면제받지는 않습니다.
+
 ## 권한과 데이터
 
 - Hosts와 Proxy는 Mac 전체에 적용되며, 앱 실행 후 각각 처음 변경할 때 관리자 인증이 필요합니다.
