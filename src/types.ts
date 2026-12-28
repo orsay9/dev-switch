@@ -1,6 +1,6 @@
 export type Variable =
   | { source: "plain"; key: string; redacted: true }
-  | { source: "keychain"; key: string; account: string | null; state: "empty" | "registered" | "missing" | "unknown" };
+  | Secret;
 export function locked(row: Row) {
   return !row.data || (row.data.kind === "environment" &&
     row.data.variables.some(v => v.source === "keychain"));
@@ -23,18 +23,30 @@ export type Row = {
   message: string | null;
 };
 
-export type Secret = Extract<Variable, { source: "keychain" }>;
+export type Secret = {
+  source: "keychain";
+  key: string;
+  state: "empty" | "registered" | "missing" | "unknown";
+  account: string | null;
+  customAccount?: string;
+  label?: string;
+  service?: string;
+  legacy?: boolean;
+  previous?: Secret;
+};
 export type Change = (request: object, success?: string, after?: () => void) => Promise<void>;
 export type Perform = (run: () => Promise<void>, success: string, after?: () => void) => Promise<void>;
 
 export type Profile = { id: string; name: string; setIds: string[]; color: string | null };
 export type Snapshot = {
+  dataFolder: string;
+  migrationNotice?: string;
   selectedProfile: string | null;
   profiles: Profile[];
   rows: Row[];
   hostsError: string | null;
   proxyError: string | null;
   journalError: string | null;
-  zsh?: "off" | "legacy" | "verified" | "installing" | "removing";
+  zsh?: "off" | "legacy" | "verified" | "installing" | "removing" | "unstarted";
   zshError?: string;
 };

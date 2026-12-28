@@ -82,16 +82,18 @@ function editProfile(rows: Row[], change: Change, profile?: Profile) {
   let dirty = false;
   const markDirty = () => { dirty = true; };
   dialog.oninput = markDirty;
-  for (const row of rows.filter(r => !readOnly(r))) {
+  for (const row of rows.filter(r => !readOnly(r) || chosen.has(r.id))) {
     const label = element("label");
     const check = element("input");
     check.type = "checkbox";
     check.value = row.id;
     check.checked = chosen.has(row.id);
     check.onchange = () => check.checked ? chosen.add(row.id) : chosen.delete(row.id);
-    label.append(check, element("span", row.name), element("small", kinds[row.kind]));
+    label.append(check, element("span", row.name), element("small", row.kind === "proxy" ? "Proxy · 지원 중단" : kinds[row.kind]));
     list.append(label);
   }
+  if (rows.some(r => r.kind === "proxy" && chosen.has(r.id)))
+    list.append(element("p", "Proxy를 해제하고 지원하는 세트를 선택해 저장하세요. 더 이상 쓰지 않는 프로필은 삭제할 수 있습니다."));
   if (!list.children.length) list.append(element("p", "먼저 전환 가능한 세트를 저장하세요."));
   const error = element("p", "", "profile-error warning");
   error.setAttribute("role", "alert");
@@ -149,7 +151,8 @@ export function profileList(
     const members = rows.filter(r => p.setIds.includes(r.id));
     const active = members.filter(r => r.enabled && !r.attention).length;
     const problem = members.length !== p.setIds.length || members.some(r => r.attention);
-    const status = problem ? "확인 필요" : active === p.setIds.length ? "적용됨" : active ? "일부 적용" : "꺼짐";
+    const retired = members.some(r => r.kind === "proxy");
+    const status = retired ? "Proxy 제외 필요" : problem ? "확인 필요" : active === p.setIds.length ? "적용됨" : active ? "일부 적용" : "꺼짐";
     line.classList.toggle("attention", problem);
     const title = element("span", p.name, "name");
     title.title = p.name + " · " + members.map(r => r.name).join(", ");
@@ -162,6 +165,7 @@ export function profileList(
       const current = selectedProfile === p.id;
       const turnOff = current && !problem && active === p.setIds.length;
       const apply = button("", () => switchProfile(p.id, !turnOff), "profile-apply");
+      apply.disabled = retired && !turnOff;
       apply.dataset.id = p.id;
       apply.setAttribute("aria-current", String(current));
       apply.setAttribute("aria-label", p.name + (turnOff ? " 프로필 끄기" : " 프로필 적용") + " · " + summary);

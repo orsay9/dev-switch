@@ -23,6 +23,17 @@ impl<E: Environment> Session<E> {
         let mut next = self.config.clone();
         match draft {
             Some(mut profile) => {
+                for member in &profile.set_ids {
+                    if matches!(self.find(member)?.data, Data::Proxy { .. })
+                        && !self
+                            .config
+                            .profiles
+                            .iter()
+                            .any(|p| p.id == id && p.set_ids.contains(member))
+                    {
+                        return Err(crate::proxy::RETIRED.into());
+                    }
+                }
                 profile.name = profile.name.trim().to_owned();
                 if let Some(color) = &mut profile.color {
                     color.make_ascii_uppercase();

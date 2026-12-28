@@ -243,7 +243,7 @@ fn last_off_retries_verify_without_replacing_hosts_or_overwriting_backup() {
     assert_eq!(h.read().unwrap(), original);
     let state = h.load().unwrap();
     assert!(state.current.ids.is_empty() && state.verify);
-    assert_eq!(state.permissions, Some(h.permissions().unwrap()));
+    assert_eq!(state.permissions, Some(h.permissions().unwrap().1));
     let record = fs::read(&h.record).unwrap();
     let meta = fs::metadata(&h.path).unwrap();
     assert!(h.change(&c, None).is_err());
@@ -295,7 +295,7 @@ fn last_off_legacy_record_requires_safe_permissions_and_confirmed_backup_absence
     let c = config();
     let legacy =
         br#"{"current":{"ids":[],"separator":false,"hash":""},"verify":true,"pending":null}"#;
-    fs::write(&h.record, legacy).unwrap();
+    crate::config::write_fixture(&h.record, legacy).unwrap();
     let vault = dir.path().join(".devswitch-backup");
     let backup = vault.join("previous");
     fs::create_dir(&vault).unwrap();
@@ -351,4 +351,74 @@ fn authorization_scope_is_app_not_switch_or_window() {
     assert!(restarted.status(&c).unwrap().active.contains("a"));
     restarted.cancel = false;
     restarted.change(&c, None).unwrap();
+}
+
+#[test]
+fn lost_reply_keeps_both_states_until_writer_exit_and_matching_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Hosts::open(dir.path()).unwrap();
+    let c = config();
+    let before = h.read().unwrap();
+    h.change(&c, Some(("b", true))).unwrap();
+    let after = h.read().unwrap();
+    let applied = h.load().unwrap();
+    let mut pending = State {
+        pending: Some((applied.current.clone(), digest(&after))),
+        verify: true,
+        permissions: Some(h.permissions().unwrap().1),
+        writer: Some((std::process::id() as i32, digest(&before))),
+        ..State::default()
+    };
+    h.save(&applied, &pending).unwrap();
+    drop(h);
+    let h = Hosts::open(dir.path()).unwrap();
+    fs::write(&h.path, &before).unwrap();
+    assert!(h.change(&c, None).is_err());
+    assert!(h.load().unwrap() == pending);
+    fs::write(&h.path, &after).unwrap();
+    assert!(h.change(&c, None).is_err());
+    let saved = h.load().unwrap();
+    pending.writer.as_mut().unwrap().0 = i32::MAX;
+    h.save(&saved, &pending).unwrap();
+    fs::write(&h.path, b"# external").unwrap();
+    assert!(h.change(&c, None).is_err());
+    assert!(h.load().unwrap() == pending);
+    fs::write(&h.path, &after).unwrap();
+    h.change(&c, None).unwrap();
+    assert_eq!(h.read().unwrap(), before);
+}
+
+#[test]
+fn disconnected_perl_writer_can_still_replace_a_temporary_file() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let delay = dir.path().join("mock-delay");
+    fs::write(&delay, []).unwrap();
+    let c = config();
+    let h = Hosts::open(dir.path()).unwrap();
+    let original = h.read().unwrap();
+    assert_eq!(
+        h.change(&c, Some(("b", true))).unwrap_err(),
+        writer::DISCONNECTED
+    );
+    let pending = h.load().unwrap();
+    assert!(pending.verify && pending.writer.is_some() && pending.pending.is_some());
+    assert_eq!(h.read().unwrap(), original);
+    drop(h);
+    let h = Hosts::open(dir.path()).unwrap();
+    assert!(h.change(&c, None).unwrap_err().contains("작성기"));
+    assert!(h.load().unwrap() == pending);
+    fs::remove_file(delay).unwrap();
+    let start = Instant::now();
+    while h.read().unwrap() == original || h.inspect().is_err() {
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "임시 파일 교체 및 작성기 종료 대기"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(h.status(&c).is_err());
+    h.change(&c, None).unwrap();
+    assert_eq!(h.read().unwrap(), original);
+    assert!(!h.needs_recovery().unwrap());
 }

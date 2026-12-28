@@ -31,7 +31,7 @@ export function resetEditor() {
 function savedKey(row?: Row) {
   const data = row?.data;
   const fields = data?.kind === "environment"
-    ? data.variables.map(v => v.source === "keychain" ? { source: v.source, key: v.key } : v)
+    ? data.variables.map(v => v.source === "keychain" ? { source: v.source, key: v.key, account: v.customAccount } : v)
     : data;
   return JSON.stringify([row?.id, row?.name, fields]);
 }
@@ -69,7 +69,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
   const kind = element("select");
   kind.setAttribute("aria-label", "세트 종류");
   for (const [value, label] of Object.entries(kinds))
-    kind.add(new Option(label, value));
+    if (value !== "proxy" || row?.kind === "proxy") kind.add(new Option(label, value));
   kind.add(new Option("Keychain", "keychain"));
   kind.value = row && locked(row) ? "keychain" : row?.kind ?? "environment";
   kind.disabled = !!row;
@@ -116,13 +116,13 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
   const keys = element("div", "", "vars");
   function showFields() {
     if (kind.value === "proxy") {
-      help.textContent = proxy && !proxy.allPrograms
-        ? "이전 프로그램 전용 규칙입니다. 저장만 가능합니다."
-        : "모든 앱에 적용 · IPv4 원본 포트 1024 이상. 같은 VIP의 다른 포트도 영향을 받으며 종료 시 해제됩니다.";
+      name.readOnly = true;
+      help.textContent = "Proxy 지원이 중단되었습니다. 저장된 설정만 확인할 수 있습니다." +
+        (proxy?.program ? " 대상 프로그램 · " + proxy.program : "");
       fields.replaceChildren(element("h3", "원본 VIP 또는 도메인 · 포트"), source,
         element("h3", "연결할 물리 IP · 포트"), destination);
     } else if (kind.value === "keychain") {
-      help.textContent = "키 이름을 저장한 뒤 값을 등록하세요. 교체와 등록 해제에는 Mac 본인 인증이 필요합니다. 등록을 해제하면 Keychain에서도 삭제됩니다.";
+      help.textContent = "키 이름과 계정은 공개될 수 있는 조회 정보입니다. 저장 후 보안 입력창에 비밀값을 등록하세요. 교체와 등록 해제에는 Mac 본인 인증이 필요합니다. 등록을 해제하면 Keychain에서도 삭제됩니다.";
       const list = row ? vars : keys;
       if (!list.children.length) addSecretTo(list);
       fields.replaceChildren(list, button("＋ 비밀키 추가", () => {
@@ -149,29 +149,17 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
   };
   function save() {
     const id = copying || !row ? crypto.randomUUID() : row.id;
-    const ip = physical.value.trim();
-    if (kind.value === "proxy" && (!vip.value.trim() || !/^[\da-fA-F:.]+$/.test(ip) ||
-        [originalPort, targetPort].some(field => !/^\d{1,5}$/.test(field.value.trim()) ||
-          Number(field.value) < 1 || Number(field.value) > 65535))) {
-      output.textContent = "주소와 포트를 각각 입력하세요. 포트는 1~65535, IPv6는 대괄호 없이 입력하세요.";
-      return;
-    }
+    if (proxy) return;
     const variables = Array.from(
       (kind.value === "keychain" && !row ? keys : vars).querySelectorAll(".pair"),
       (pair) => {
         if (pair.classList.contains("secret"))
-          return { source: "keychain", key: pair.querySelector("input")!.value, secretRef: "" };
+          return { source: "keychain", key: pair.querySelector("input")!.value, account: pair.querySelector<HTMLInputElement>(".account")!.value || null, secretRef: "" };
         return plainRows.get(pair)!();
       },
     ).filter(variable => variable !== undefined);
     const original = row?.data;
     const data =
-      kind.value === "proxy" ? {
-        allPrograms: proxy?.allPrograms ?? true,
-        program: proxy?.program ?? "",
-        vip: vip.value.trim(), port: Number(originalPort.value),
-        target: `${ip.includes(":") ? "[" + ip + "]" : ip}:${Number(targetPort.value)}`,
-      } :
       kind.value === "hosts"
         ? {
             content:
@@ -201,7 +189,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
       output.textContent = "";
       handlers.render();
     }, "cancel-copy"));
-  } else if (row) {
+  } else if (row && !proxy) {
     actions.append(button("삭제", () =>
       confirmAction("이 세트를 삭제할까요?", "삭제", () =>
         change({ action: "edit", id: row.id, draft: null }, "삭제했습니다.", () => saved(undefined)),
@@ -218,7 +206,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
       else start();
     }, "duplicate"));
   }
-  actions.append(button(copying ? "복사본 저장" : "저장", save, "primary"));
+  if (!proxy) actions.append(button(copying ? "복사본 저장" : "저장", save, "primary"));
   article.append(title, help, element("div", "", "testing"), fields, actions);
   if (copying) {
     article.scrollTop = 0;
@@ -239,7 +227,8 @@ function updateStatus(article: HTMLElement, row: Row, { switchSet, change }: Act
   } else {
     fields.disabled = protectedSet;
   }
-  article.querySelector<HTMLButtonElement>(".danger")!.disabled = protectedSet;
+  const remove = article.querySelector<HTMLButtonElement>(".danger");
+  if (remove) remove.disabled = protectedSet;
   const title = article.querySelector(".title")!;
   title.querySelector(".toggle")?.remove();
   if (!readOnly(row) && !row.attention) title.append(toggleFor(row, switchSet));
@@ -257,6 +246,8 @@ function updateStatus(article: HTMLElement, row: Row, { switchSet, change }: Act
       ),
     ));
   }
+  if (row.attention && row.kind === "proxy")
+    testing.append(button("VIP 상태 재확인", () => change({ action: "switch", id: row.id, target: false })));
   if (row.attention && row.kind !== "environment" && row.enabled)
     testing.append(button("해제 재시도", () => switchSet(row)));
   if (row.attention && row.kind === "environment" && row.enabled) {

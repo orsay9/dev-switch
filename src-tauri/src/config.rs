@@ -1,6 +1,23 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, net::IpAddr, path::Path};
 
+// 정상 표본은 umask와 무관하게 소유자만 쓰게 만든다. 기존 파일 모드는 바꾸지 않는다.
+#[cfg(any(test, feature = "smoke"))]
+pub(crate) fn write_fixture(
+    path: impl AsRef<Path>,
+    bytes: impl AsRef<[u8]>,
+) -> std::io::Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?
+        .write_all(bytes.as_ref())
+}
+
 pub type Result<T> = std::result::Result<T, String>;
 // Check the opened descriptor, not just the pathname. Never follow a substituted link.
 pub(crate) fn read_state(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -137,11 +154,34 @@ pub enum Variable {
     KeepPlain {
         key: String,
     },
-    Keychain {
-        key: String,
-        #[serde(rename = "secretRef")]
-        secret_ref: String,
-    },
+    Keychain(Secret),
+}
+
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Secret {
+    pub key: String,
+    pub secret_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    // 필드가 없는 등록은 v0.2.1의 고정 서비스 주소다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<SecretFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_ref: Option<String>,
+}
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SecretFormat {
+    Named,
+}
+
+pub fn valid_metadata(value: &str) -> bool {
+    !value.trim().is_empty()
+        && !value.chars().any(|c| {
+            c.is_control()
+                || matches!(c,'\u{2028}'|'\u{2029}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        })
 }
 
 #[derive(Debug, PartialEq)]
@@ -168,7 +208,7 @@ pub fn valid_variable_name(key: &str) -> bool {
 
 impl Set {
     pub fn locked(&self) -> bool {
-        matches!(&self.data, Data::Environment{variables} if variables.iter().any(|v| matches!(v,Variable::Keychain{..})))
+        matches!(&self.data, Data::Environment{variables} if variables.iter().any(|v| matches!(v,Variable::Keychain(_))))
     }
 
     pub fn proxy_rule(&self) -> Result<ProxyRule<'_>> {
@@ -235,11 +275,20 @@ impl Set {
         for variable in variables {
             let (key, value) = match variable {
                 Variable::Plain { key, value } => (key, value.as_str()),
-                Variable::Keychain { key, secret_ref } if !secret_ref.is_empty() => (key, ""),
+                Variable::Keychain(s) if !s.secret_ref.is_empty() => {
+                    if !valid_metadata(&s.key)
+                        || s.account.as_deref().is_some_and(|a| !valid_metadata(a))
+                    {
+                        return Err("비밀키 이름과 계정에 공백만 입력하거나 제어 문자를 사용할 수 없습니다.".into());
+                    }
+                    (&s.key, "")
+                }
                 Variable::KeepPlain { .. } => return Err("일반 변수 값이 없습니다.".into()),
                 _ => return Err("인증 정보 참조가 없습니다.".into()),
             };
-            if !valid_variable_name(key) || value.contains('\0') {
+            if (matches!(variable, Variable::Plain { .. }) && !valid_variable_name(key))
+                || value.contains('\0')
+            {
                 return Err("변수 이름은 영문 또는 _로 시작하고 영숫자와 _만 허용합니다. NUL은 사용할 수 없습니다.".into());
             }
             if entries.insert(key.as_str(), variable).is_some() {

@@ -31,7 +31,6 @@ impl Baseline {
 enum Guard {
     Hosts(String),
     Variables(Baseline),
-    Proxy,
 }
 
 pub(super) enum Choice {
@@ -46,7 +45,7 @@ pub(super) struct Plan {
     guard: Guard,
 }
 
-// 기존 recovery.json과 VIP 표식은 현재 소유권을 추적한다. 해제와 적용 사이의 중단은
+// 환경변수 복원 기록과 VIP 경고는 각각 보존한다. 해제와 적용 사이의 중단은
 // 이 별도 기록으로 알린다. 재시작 후 이 기록만으로 설정을 다시 쓰지 않는다.
 #[derive(PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,7 +75,7 @@ impl<E: Environment> Session<E> {
         match crate::config::read_state(&self.pending_path()) {
             Ok(bytes) => {
                 let record: Interrupted = serde_json::from_slice(&bytes).map_err(|_| IO)?;
-                if (record.off.is_empty() && record.on.is_empty())
+                if (record.off.is_empty() && record.on.is_empty() && record.also_on.is_empty())
                     || (!record.on.is_empty() && self.find(&record.on).is_err())
                     || record.also_on.iter().any(|id| self.find(id).is_err())
                     || record.off.iter().any(|id| self.find(id).is_err())
@@ -133,7 +132,7 @@ impl<E: Environment> Session<E> {
                 let (ids, base) = self.variable_conflicts(set)?;
                 (ids, Guard::Variables(base))
             }
-            Data::Proxy { .. } => (self.proxies.conflicts(&self.path, set)?, Guard::Proxy),
+            Data::Proxy { .. } => return Err(crate::proxy::RETIRED.into()),
             Data::RetiredTcp { .. } => return Err("지원하지 않는 세트입니다.".into()),
         };
         Ok(Plan {
@@ -200,6 +199,7 @@ impl<E: Environment> Session<E> {
         };
         let result = self.replace_set(token, &plan);
         if result.is_ok() {
+            self.owned.remove(&plan.on);
             for id in plan.off {
                 self.owned.remove(&id);
             }
@@ -230,9 +230,6 @@ impl<E: Environment> Session<E> {
             for id in &plan.off {
                 self.check_config()?;
                 self.check_interrupted(&record)?;
-                if matches!(plan.guard, Guard::Proxy) && !self.proxies.healthy(id) {
-                    return Err(CHANGED.into());
-                }
                 attempted.push(id);
                 self.switch_set(id, false)?;
             }
@@ -243,7 +240,6 @@ impl<E: Environment> Session<E> {
                     self.check_journal()?;
                     self.enable(&plan.on, Some(base))
                 }
-                Guard::Proxy => self.switch(&plan.on, true),
                 Guard::Hosts(_) => unreachable!(),
             }
         })();
@@ -252,20 +248,8 @@ impl<E: Environment> Session<E> {
                 if self.check_config().is_err() || self.interrupted()?.as_ref() != Some(&record) {
                     break;
                 }
-                match &plan.guard {
-                    Guard::Variables(base) => {
-                        let _ = self.reapply_variables(id, base);
-                    }
-                    Guard::Proxy
-                        if !self.proxies.contains(id)
-                            && self
-                                .proxies
-                                .conflicts(&self.path, self.find(id)?)
-                                .is_ok_and(|ids| ids.is_empty()) =>
-                    {
-                        let _ = self.switch(id, true);
-                    }
-                    _ => {}
+                if let Guard::Variables(base) = &plan.guard {
+                    let _ = self.reapply_variables(id, base);
                 }
             }
             if !self.plan(&plan.on).is_ok_and(|now| now == *plan) {
@@ -275,14 +259,8 @@ impl<E: Environment> Session<E> {
             return Err(format!("{reason} · 이전 세트 상태를 확인했습니다."));
         }
         self.check_config()?;
-        match plan.guard {
-            Guard::Variables(_) => {
-                self.check_journal()?;
-                self.verify_variables(&plan.on, &self.env.session()?)?;
-            }
-            Guard::Proxy if !self.proxies.healthy(&plan.on) => return Err(REVIEW.into()),
-            _ => {}
-        }
+        self.check_journal()?;
+        self.verify_variables(&plan.on, &self.env.session()?)?;
         self.finish(&record)
     }
 }

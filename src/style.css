@@ -699,3 +699,9 @@ dialog.profile-editor {
 @media (prefers-reduced-motion: reduce) {
   .profile-apply[aria-busy=true] .profile-action { animation: none; }
 }
+
+.secret > input { flex: 1 1 140px; }
+.secret .account-hint { flex-basis: 100%; line-height: 1.6; overflow-wrap: anywhere; }
+.secret details { overflow-wrap: anywhere; }
+.profile-apply:disabled { cursor: default; color: #556862; }
+[hidden] { display: none !important; }

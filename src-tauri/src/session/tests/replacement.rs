@@ -52,10 +52,13 @@ fn stale_confirmation_external_edit_and_keychain_are_blocked() {
             id: "key".into(),
             name: "key".into(),
             data: Data::Environment {
-                variables: vec![Variable::Keychain {
+                variables: vec![Variable::Keychain(crate::config::Secret {
                     key: "A".into(),
                     secret_ref: String::new(),
-                }],
+                    account: None,
+                    format: None,
+                    previous_ref: None,
+                })],
             },
         },
     );
@@ -188,39 +191,28 @@ fn hosts_aliases_cancel_manual_edit_and_atomic_replacement() {
 }
 
 #[test]
-fn proxy_port_failure_rebinds_original_and_protects_unknown_vip() {
-    use std::net::TcpListener;
-    let (dir, mut s) = fixture();
-    let available = TcpListener::bind("127.0.0.1:0").unwrap();
-    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
-    for (name, socket) in [("one", &available), ("two", &busy)] {
-        add(
-            &mut s,
-            Set {
-                id: name.into(),
-                name: name.into(),
-                data: Data::Proxy {
-                    all_programs: true,
-                    program: String::new(),
-                    vip: "192.0.2.3".into(),
-                    port: socket.local_addr().unwrap().port(),
-                    target: "127.0.0.1:1300".parse().unwrap(),
-                },
-            },
-        );
+fn proxy_only_interrupted_records_never_authorize_replay_or_address_removal() {
+    let (dir, mut s) = legacy_fixture();
+    let marker = dir.path().join("vip-192.0.2.1.pending");
+    let external = dir.path().join("mock-vip-192.0.2.1");
+    crate::config::write_fixture(&marker, "").unwrap();
+    fs::write(&external, "present").unwrap();
+    for field in ["on", "off", "also_on"] {
+        let mut log = serde_json::json!({"token":"review","off":[],"on":""});
+        log[field] = if field == "on" {
+            "vip".into()
+        } else {
+            serde_json::json!(["vip"])
+        };
+        crate::config::write_fixture(dir.path().join("switch-pending.json"), log.to_string())
+            .unwrap();
+        assert_eq!(s.rows().unwrap()[1]["interrupted"], "review");
+        assert!(s.replace("review".into()).is_err());
+        s.acknowledge("review").unwrap();
+        assert!(s.switch("vip", false).is_err());
+        assert!(s.check_vips(false).is_err());
+        assert!(marker.exists() && external.exists());
     }
-    drop(available);
-    let foreign = dir.path().join("mock-vip-192.0.2.3");
-    fs::write(&foreign, "present").unwrap();
-    assert!(s.activate("two").is_err());
-    assert!(!s.has_records());
-    fs::remove_file(&foreign).unwrap();
-    s.switch("one", true).unwrap();
-    let token = s.activate("two").unwrap().unwrap().token;
-    assert!(s.replace(token).is_err());
-    assert!(s.proxies.healthy("one") && !s.proxies.contains("two"));
-    assert!(s.interrupted().unwrap().is_none());
-    s.stop_proxies().unwrap();
 }
 
 #[test]
@@ -229,13 +221,15 @@ fn interruption_after_release_is_reviewed_without_automatic_replay() {
     add(&mut s, set("qa", &[("A", "qa")]));
     s.switch("dev", true).unwrap();
     let log = dir.path().join("switch-pending.json");
-    fs::write(&log, br#"{"token":"review","off":["dev"],"on":"qa"}"#).unwrap();
+    crate::config::write_fixture(&log, br#"{"token":"review","off":["dev"],"on":"qa"}"#).unwrap();
     s.switch("dev", false).unwrap();
     let env = s.env.clone();
     drop(s);
     let mut s = Session::open(dir.path().into(), env).unwrap();
     assert_eq!(s.snapshot(dir.path()).unwrap().counts(), (0, 2));
     assert!(s.activate("qa").is_err());
+    assert!(s.disable_all().unwrap_err().contains("전환"));
+    assert!(log.exists());
     assert!(s.env.values.borrow().is_empty());
     s.acknowledge("review").unwrap();
     assert!(!log.exists());
