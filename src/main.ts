@@ -38,19 +38,22 @@ let busy = false;
 let generation = 0;
 let linked = false;
 let retryLink = false;
+let unstarted = false;
 let legacyLink = false;
 let linkError = "";
+let dataFolder = "";
+let migrationNotice = "";
 function render() {
   if (manager) {
     document.querySelector("#home")!.setAttribute("aria-current", selected === undefined ? "page" : "false");
     const link = document.querySelector<HTMLButtonElement>("#zsh")!;
     link.hidden = false;
-    link.disabled = !!linkError;
-    document.querySelector<HTMLButtonElement>("#upgrade-zsh")!.hidden = !legacyLink;
-    link.textContent = retryLink ? (linked ? "zsh 해제 재시도…" : "zsh 설치 재시도…") : linked ? "새 zsh 탭 연동 해제…" : "새 zsh 탭 연동…";
+    link.disabled = !!linkError || (!!migrationNotice && !linked && !retryLink);
+    document.querySelector<HTMLButtonElement>("#upgrade-zsh")!.hidden = !legacyLink || !!migrationNotice;
+    link.textContent = unstarted ? "구버전 설치 취소…" : retryLink ? (linked ? "zsh 해제 재시도…" : "zsh 설치 재시도…") : linked ? "새 zsh 탭 연동 해제…" : "새 zsh 탭 연동…";
     const issue = document.querySelector<HTMLElement>("#zsh-error")!;
-    issue.hidden = !linkError && !retryLink;
-    issue.textContent = linkError || (retryLink ? "중단된 연동 작업이 있습니다. 같은 작업을 다시 시도하세요." : "");
+    issue.hidden = !linkError && !retryLink && !migrationNotice;
+    issue.textContent = linkError || migrationNotice || (retryLink ? "중단된 연동 작업이 있습니다. 같은 작업을 다시 시도하세요." : "");
   }
   document.querySelector("#count")!.textContent =
     rows.filter((r) => r.enabled && !r.attention).length + "개 켜짐";
@@ -102,7 +105,7 @@ function render() {
   if (!article) return;
   if (selected === undefined) {
     resetEditor();
-    renderDashboard(article, rows, warnings, { ...profileActions, select, switchSet });
+    renderDashboard(article, rows, warnings, { ...profileActions, select, switchSet, dataFolder, migrationNotice, linked, retryLink, linkError });
   } else {
     renderEditor(article, rows.find(r => r.id === selected), {
       change, switchSet, output, perform, render,
@@ -113,6 +116,18 @@ function render() {
     });
   }
 }
+const failure = element("div", "", "warning");
+failure.hidden = true;
+failure.setAttribute("role", "alert");
+output.before(failure);
+function setUnavailable(unavailable: boolean) {
+  if (article) article.hidden = unavailable;
+  nav.hidden = unavailable;
+  failure.hidden = !unavailable;
+  for (const item of document.querySelectorAll<HTMLElement>("aside button, #off")) {
+    item.inert = unavailable;
+  }
+}
 let retryRefresh: number | undefined;
 async function refresh(): Promise<void> {
   window.clearTimeout(retryRefresh);
@@ -120,6 +135,9 @@ async function refresh(): Promise<void> {
   try {
     const fresh = await invoke<Snapshot>("snapshot");
     if (seq !== generation) return;
+    dataFolder = fresh.dataFolder;
+    migrationNotice = fresh.migrationNotice ?? "";
+    setUnavailable(false);
     profiles = fresh.profiles;
     selectedProfile = fresh.selectedProfile;
     rows = fresh.rows.map(row => ({ ...row, profiles: profiles.filter(p => p.setIds.includes(row.id)).map(p => p.name) }));
@@ -135,9 +153,16 @@ async function refresh(): Promise<void> {
     hostsWarning.textContent = hostsError;
     hostsWarning.hidden = !hostsError;
     legacyLink = fresh.zsh === "legacy";
-    retryLink = fresh.zsh === "installing" || fresh.zsh === "removing";
+    unstarted = fresh.zsh === "unstarted";
+    retryLink = unstarted || fresh.zsh === "installing" || fresh.zsh === "removing";
     linked = legacyLink || fresh.zsh === "verified" || fresh.zsh === "removing";
     linkError = fresh.zshError ?? "";
+    const pendingLink = linkError || migrationNotice || (retryLink ? "중단된 zsh 연동을 설정 관리에서 확인하세요." : "");
+    if (pendingLink) warnings.push(pendingLink);
+    if (!manager) {
+      journalWarning.textContent = [journalError, pendingLink].filter(Boolean).join(" · ");
+      journalWarning.hidden = !journalWarning.textContent;
+    }
     if (selected && !rows.some((r) => r.id === selected)) selected = undefined;
     render();
   } catch (e) {
@@ -152,10 +177,15 @@ async function refresh(): Promise<void> {
       }
       return;
     }
-    if (article && !article.children.length) {
-      article.append(element("h2", "설정을 불러오지 못했습니다"), button("다시 시도", refresh));
-    }
-    output.textContent = String(e);
+    document.querySelector("#count")!.textContent = "조회 실패";
+    setUnavailable(true);
+    output.textContent = "";
+    failure.replaceChildren(
+      element("strong", "상태 조회 실패"),
+      element("p", String(e)),
+      button("다시 조회", () => void refresh()),
+    );
+    if (manager) failure.append(element("p", "계속 실패하면 설정과 복원 기록을 보존하고 문제를 해결한 뒤 앱을 다시 시작하세요."));
   }
 }
 function change(request: object, success = "", after?: () => void) {
@@ -181,7 +211,7 @@ async function perform(run: () => Promise<void>, success: string, after?: () => 
     }
   } catch (e) {
     const error = profileEditor?.querySelector(".profile-error") ?? output;
-    error.textContent = manager ? String(e) : "변경 실패 · 설정 관리에서 확인하세요.";
+    error.textContent = manager ? String(e) : "변경 실패 · " + String(e);
   } finally {
     await refresh();
     busy = false;
@@ -278,6 +308,11 @@ if (manager) {
     ),
   );
   document.querySelector("#zsh")!.addEventListener("click", () => {
+    if (unstarted) {
+      confirmAction("구버전에서 시작하지 못한 설치를 취소할까요? 시작 파일과 브리지가 변경되지 않았는지 확인하고 설치 대기 기록만 정리합니다.",
+        "설치 취소", () => change({ action: "zsh", target: false }, "앱을 재시작해 이전을 마치세요."));
+      return;
+    }
     const target = !linked;
     confirmAction(
       target
@@ -305,14 +340,28 @@ if (manager) {
     .addEventListener("click", () =>
       change({ action: "disable" }, "모두 껐습니다."),
     );
-  document
-    .querySelector("#quit")!
-    .addEventListener("click", () => invoke("quit").catch(e => { output.textContent = String(e); }));
+  document.querySelector("#quit")!.addEventListener("click", () => void quit());
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !document.querySelector("dialog[open]")) void invoke("hide_panel");
   });
   window.addEventListener("blur", () => document.querySelector<HTMLDialogElement>("dialog.replacement")?.close());
 }
+async function quit(acknowledgeVip = false) {
+  try {
+    await invoke("quit", { acknowledgeVip });
+  } catch (e) {
+    await quitWarning(String(e));
+  }
+}
+async function quitWarning(reason: string) {
+  await refresh();
+  const prefix = "VIP_PENDING ";
+  if (reason.startsWith(prefix)) {
+    confirmAction(reason.slice(prefix.length) + " 복구 기록을 유지한 채 종료할까요? 취소 후 모두 끄기로 다시 확인할 수 있습니다.",
+      "경고 확인 후 종료", () => void quit(true));
+  } else output.textContent = reason;
+}
+if (manager) await listen<string>("quit-warning", ({ payload }) => void quitWarning(payload));
 function refreshWhenIdle() {
   if (!busy) void refresh();
 }

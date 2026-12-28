@@ -273,13 +273,22 @@ fn hide_panel(app: AppHandle) {
 }
 
 #[tauri::command]
-async fn quit(app: AppHandle, state: State<'_, Shared>) -> Result<()> {
+async fn quit(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    acknowledge_vip: Option<bool>,
+) -> Result<()> {
     let mut guard = Arc::clone(state.inner())
         .try_lock_owned()
         .map_err(|_| BUSY)?;
     tauri::async_runtime::spawn_blocking(move || {
         if let Ok(ws) = guard.as_mut() {
-            ws.session.stop_proxies()?;
+            if let Err(reason) = ws.session.check_vips(false) {
+                if acknowledge_vip != Some(true) {
+                    let _ = app.emit("changed", ());
+                    return Err(format!("VIP_PENDING {reason}"));
+                }
+            }
         }
         *guard = Err("종료 중입니다.".into());
         app.exit(0);
@@ -289,15 +298,17 @@ async fn quit(app: AppHandle, state: State<'_, Shared>) -> Result<()> {
     .map_err(|_| WORKER_ERROR)?
 }
 
-fn main() {
-    #[cfg(all(debug_assertions, not(any(test, feature = "smoke"))))]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-vip")) {
-        if let Err(error) = proxy::verify::run() {
-            eprintln!("FAIL: {error}");
-            std::process::exit(1);
+// 사용자 종료(⌘Q 등)도 트레이와 같은 검사 후에만 프로그램 종료를 요청한다.
+fn request_quit(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        if let Err(reason) = quit(app.clone(), app.state::<Shared>(), None).await {
+            let _ = manage(app.clone());
+            let _ = app.emit_to("manager", "quit-warning", reason);
         }
-        return;
-    }
+    });
+}
+
+fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--zsh-env")) {
         session::zsh::run(&Backend::default());
         return;
@@ -310,15 +321,22 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             #[cfg(not(feature = "smoke"))]
-            let path = app.path().app_data_dir()?.join("session");
+            let path = app.path().app_data_dir()?;
             #[cfg(feature = "smoke")]
             let path = smoke::prepare(app)?;
             #[cfg(not(feature = "smoke"))]
             let home = app.path().home_dir()?;
             #[cfg(feature = "smoke")]
-            let home = path.parent().unwrap().to_owned();
-            let workspace = session::Session::open(path, Backend::default())
-                .map(|session| Workspace { session, home });
+            let home = path.ancestors().nth(4).unwrap().to_owned();
+            #[cfg(not(feature = "smoke"))]
+            let session = session::Session::open_app(&path, &home, Backend::default());
+            #[cfg(feature = "smoke")]
+            let session =
+                session::Session::open(path, Backend::default()).and_then(|mut session| {
+                    session.seed_legacy_fixture()?;
+                    Ok(session)
+                });
+            let workspace = session.map(|session| Workspace { session, home });
             app.manage(Arc::new(Mutex::new(workspace)));
             tray::install(app)?;
             Ok(())
@@ -357,6 +375,15 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("DevSwitch 시작 실패")
         .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested {
+                code: None,
+                ref api,
+                ..
+            } = event
+            {
+                api.prevent_exit();
+                request_quit(app.clone());
+            }
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
                 let _ = manage(app.clone());

@@ -29,7 +29,10 @@ impl crate::environment::Environment for Memory {
 
 pub fn run_twice() {
     let dir = tempfile::tempdir().unwrap();
-    let legacy = dir.path().join("demo");
+    let data = dir
+        .path()
+        .join("Library/Application Support/io.github.orsay9.devswitch");
+    let legacy = data.join("demo");
     for phase in ["first", "restart"] {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .env("DEVSWITCH_SMOKE_DIR", dir.path())
@@ -38,7 +41,35 @@ pub fn run_twice() {
             .unwrap();
         assert!(status.success(), "smoke: {phase}");
         if phase == "first" {
-            assert!(!dir.path().join("session/vip-192.0.2.1.pending").exists());
+            assert!(!data.join("session/vip-192.0.2.1.pending").exists());
+            // 구버전 앱이 저장했을 설정으로 재시작한다. IPC 생성 경로는 열지 않는다.
+            let file = data.join("session/config.json");
+            let mut config = crate::config::Config::read(&file).unwrap();
+            config.sets.insert(
+                2,
+                crate::config::Set {
+                    id: "vip".into(),
+                    name: "VIP".into(),
+                    data: crate::config::Data::Proxy {
+                        vip: "192.0.2.1".into(),
+                        all_programs: true,
+                        program: String::new(),
+                        port: 3306,
+                        target: "127.0.0.1:13306".parse().unwrap(),
+                    },
+                },
+            );
+            config.profiles.push(crate::config::Profile {
+                id: "mixed".into(),
+                name: "Mixed".into(),
+                set_ids: vec![config.sets[1].id.clone(), "vip".into()],
+                color: None,
+            });
+            let vault = config.sets.iter_mut().find(|s| s.name == "Vault").unwrap();
+            vault.data=serde_json::from_value(serde_json::json!({"kind":"environment","variables":[
+                {"key":"test","source":"keychain","secretRef":"a883d19a-713a-4bb3-93e3-b1d16edf3758"}
+            ]})).unwrap();
+            config.store(&file).unwrap();
             assert!(!legacy.exists());
             std::fs::create_dir(&legacy).unwrap();
             std::fs::write(legacy.join("config.json"), b"invalid legacy data").unwrap();
@@ -53,8 +84,9 @@ pub fn run_twice() {
 }
 
 pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os("DEVSWITCH_SMOKE_DIR").unwrap()).canonicalize()?;
-    assert!(dir.starts_with(std::env::temp_dir().canonicalize()?));
+    let home = PathBuf::from(std::env::var_os("DEVSWITCH_SMOKE_DIR").unwrap()).canonicalize()?;
+    assert!(home.starts_with(std::env::temp_dir().canonicalize()?));
+    let dir = home.join("Library/Application Support/io.github.orsay9.devswitch");
     let path = dir.join("session");
     let handle = app.handle().clone();
     thread::spawn(move || {
@@ -89,8 +121,36 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "restart" {
                 wait(&editor,"Array.from(document.querySelectorAll('.open-set .name'),n=>n.textContent).join('|')==='Local API|Session|VIP|Vault|Copy' && document.querySelector('#count').textContent==='1개 켜짐'");
                 for window in [&editor, &panel] {
-                    wait(window, "!document.querySelector('.profile-apply[aria-current=true]') && Array.from(document.querySelectorAll('.profile-line .name'),n=>n.textContent).join('|')==='QA|Local' && document.querySelector('.profile-line .profile-dot').style.backgroundColor==='rgb(255, 255, 255)'");
+                    wait(window, "!document.querySelector('.profile-apply[aria-current=true]') && Array.from(document.querySelectorAll('.profile-line .name'),n=>n.textContent).join('|')==='QA|Local|Mixed' && document.querySelector('.profile-line .profile-dot').style.backgroundColor==='rgb(255, 255, 255)'");
                 }
+                for window in [&editor, &panel] {
+                    wait(window,"document.querySelector('.profile-line:last-child .profile-apply')?.disabled && !document.querySelector('.toggle[aria-label=VIP]')");
+                    window.eval(r#"window.blocked=0;for(const request of [{action:'switch',id:'vip',target:true},{action:'applyprofile',id:'mixed',target:true}])window.__TAURI_INTERNALS__.invoke('change',{request}).catch(e=>{if(String(e).includes('Proxy'))window.blocked++})"#).unwrap();
+                    wait(window,"window.blocked===2 && document.querySelector('#count').textContent==='1개 켜짐'");
+                }
+                assert!(!dir.join("session/vip-192.0.2.1.pending").exists());
+                click(&editor, ".profile-line:last-child .profile-edit");
+                click(&editor, ".members input[value=vip]");
+                click(&editor, ".profile-editor .primary");
+                wait(&editor,"!document.querySelector('dialog') && !document.querySelector('.profile-line:last-child .profile-apply').disabled");
+                click(&editor, "nav .keychain .pick");
+                wait(&editor,"!!document.querySelector('.migrate') && document.querySelector('.secret details input:last-of-type').value.length===64");
+                click(&editor, ".migrate");
+                click(&editor, "dialog button");
+                wait(
+                    &editor,
+                    "!!document.querySelector('.migrate') && !document.querySelector('.retire')",
+                );
+                click(&editor, ".migrate");
+                click(&editor, "dialog .danger");
+                wait(&editor,"!!document.querySelector('.retire') && document.querySelectorAll('.secret > details').length===2 && document.querySelector('.secret details input:last-of-type').value==='test'");
+                click(&editor, ".retire");
+                click(&editor, "dialog .danger");
+                wait(&editor,"!document.querySelector('.retire') && document.querySelectorAll('.secret > details').length===1 && !!document.querySelector('.replace')");
+                println!("PASS: legacy Keychain opt-in, cancel, coexistence and separate removal");
+                click(&editor, "nav .proxy .pick");
+                wait(&editor,"document.querySelector('fieldset').disabled && !document.querySelector('.duplicate,.primary,.title .toggle')");
+                click(&editor, "#home");
                 click(&editor, ".set-line:last-child .open-set");
                 wait(
                     &editor,
@@ -107,7 +167,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                     "document.querySelector('.pair textarea').value==='changed placeholder'",
                 );
                 println!("PASS: restart retained copied and imported values");
-                wait(&panel, "document.querySelector('.toggle[aria-label=\"Local API\"]')?.getAttribute('aria-checked')==='true' && document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='false'");
+                wait(&panel, "document.querySelector('.toggle[aria-label=\"Local API\"]')?.getAttribute('aria-checked')==='true' && !document.querySelector('.toggle[aria-label=VIP]')");
                 click(&panel, "#off");
                 wait(
                     &panel,
@@ -117,7 +177,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                     std::fs::read(dir.join("session/mock-hosts")).unwrap(),
                     b"127.0.0.1 localhost"
                 );
-                println!("PASS: quit cleaned up Proxy, restart preserved Hosts until disable all");
+                println!("PASS: legacy Proxy read-only, mixed profile rejected in both windows, Hosts preserved until disable all");
                 println!("PASS: restart retained session order and ignored legacy demo data");
                 return;
             }
@@ -127,7 +187,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             );
             let file = dir.join("session/mock-hosts");
             click(&editor, ".cleanup summary");
-            wait(&editor, "document.querySelector('.cleanup[open] code')?.textContent.includes('Application Support')");
+            wait(&editor, "document.querySelector('.cleanup[open] code')?.textContent==='~/Library/Application Support/io.github.orsay9.devswitch/'");
             click(&editor, ".cleanup summary");
             click(&editor, "#zsh");
             click(&editor, "dialog .danger");
@@ -135,7 +195,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &editor,
                 "document.querySelector('#zsh').textContent.includes('해제')",
             );
-            let rc = dir.join(".zshrc");
+            let rc = home.join(".zshrc");
             assert!(std::fs::read_to_string(&rc)
                 .unwrap()
                 .contains("DevSwitch zsh v2"));
@@ -154,7 +214,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &editor,
                 "!document.querySelector('#zsh').textContent.includes('해제')",
             );
-            assert!(!dir.join(".zshrc").exists());
+            assert!(!home.join(".zshrc").exists());
             println!("PASS: zsh opt-in and removal (temporary home)");
             click(&editor, ".create");
             eval(
@@ -265,24 +325,27 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             click(&editor, ".primary");
             wait(&editor, "!!document.querySelector('.register')");
             click(&editor, ".register");
-            wait(&editor, "!!document.querySelector('.replace') && !document.querySelector('.testing button') && document.querySelector('details input:last-of-type').value.length===64");
+            wait(&editor, "!!document.querySelector('.replace') && !document.querySelector('.testing button') && document.querySelector('details input:last-of-type').value==='API_TOKEN'");
             check_tray(&editor, "모두 꺼짐");
             click(&editor, ".secret > details > summary");
             click(&editor, ".access-guide summary");
-            wait(&editor, "document.querySelector('.access-guide').innerText.includes('DevSwitch · API_TOKEN')");
+            wait(
+                &editor,
+                "document.querySelector('.access-guide').innerText.includes('API_TOKEN')",
+            );
             click(&editor, ".open-keychain");
             wait(
                 &editor,
-                "document.querySelector('output').innerText.includes('DevSwitch를 검색하세요')",
+                "document.querySelector('output').innerText.includes('API_TOKEN')",
             );
-            check_keychain_auth(&dir, &editor, &panel);
+            check_keychain_auth(&home, &editor, &panel);
             click(&editor, ".replace");
             wait(
                 &editor,
                 "document.querySelector('output').innerText.includes('저장했습니다')",
             );
             wait(&panel, "document.querySelectorAll('.toggle').length===2 && document.querySelector('.summary.keychain .name')?.textContent==='Vault' && document.querySelector('.summary.keychain .state').textContent==='등록됨' && !document.body.innerText.includes('API_TOKEN') && !document.querySelector('.summary button')");
-            check_keychain_draft(&dir, &editor, &panel);
+            check_keychain_draft(&home, &editor, &panel);
             click(&editor, ".duplicate");
             wait(&editor, "document.querySelector('.secret input').value==='API_TOKEN' && !document.querySelector('.secret details,.register,.replace,.unregister,.title .toggle')");
             click(&editor, ".cancel-copy");
@@ -297,30 +360,11 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 "document.querySelector('.summary.keychain .state')?.textContent==='미등록'",
             );
             click(&editor, "#add");
-            wait(&editor, "!document.querySelector('option[value=tcp]')");
-            eval(&editor, "document.querySelector('.title input').value='VIP';document.querySelector('select').value='proxy';document.querySelector('select').dispatchEvent(new Event('change'));true");
-            wait(&editor,"!document.querySelector('fieldset select') && document.querySelectorAll('.proxy input').length===4");
-            eval(&editor,"['db.example.test','3306','2001:db8::10','13306'].forEach((v,i)=>document.querySelectorAll('.proxy input')[i].value=v);true");
-            click(&editor, ".primary");
-            wait(&editor, "document.querySelector('.selected').innerText.includes('저장 전용') && !document.querySelector('.testing button')");
-            wait(&editor, "Array.from(document.querySelectorAll('.proxy input'),e=>e.value).join('|')==='db.example.test|3306|2001:db8::10|13306' && document.querySelector('.set-help').innerText.includes('모든 앱')");
-            wait(&panel, "document.querySelector('.summary.proxy .name')?.textContent==='VIP' && document.querySelector('.summary.proxy .state').textContent==='저장됨 · 미적용' && !document.querySelector('.summary button') && !document.body.innerText.includes('db.example.test') && document.querySelector('#count').textContent==='0개 켜짐'");
-            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let target_port = server.local_addr().unwrap().port();
-            let port = std::net::TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port();
-            eval(&editor,&format!("document.querySelector('.proxy input').value='192.0.2.1';document.querySelectorAll('.proxy input')[1].value='{port}';document.querySelectorAll('.proxy input')[2].value='127.0.0.1';document.querySelectorAll('.proxy input')[3].value='{target_port}';true"));
-            click(&editor, ".primary");
-            wait(&panel, "document.querySelectorAll('.toggle').length===3 && !document.body.innerText.includes('다른 포트')");
-            click(&panel, ".toggle[aria-label=VIP]");
-            wait(&panel, "document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='true'");
-            check_authorization_wait(&dir.join("session"), &editor, &panel, server, port);
-            click(&panel, "#off");
-            wait(&panel, "document.querySelector('.toggle[aria-label=VIP]')?.getAttribute('aria-checked')==='false' && !document.querySelector('.toggle[aria-label=VIP]').disabled");
-            println!("PASS: Transparent Proxy switch and restore (mock alias)");
+            wait(
+                &editor,
+                "!document.querySelector('option[value=tcp],option[value=proxy]')",
+            );
+            check_authorization_wait(&dir.join("session"), &editor, &panel);
 
             eval(
                 &panel,
@@ -352,7 +396,12 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             click(&editor, ".set-line:last-child .move");
             wait(
                 &panel,
-                "document.querySelectorAll('nav .name')[2]?.textContent==='VIP'",
+                "document.querySelectorAll('nav .name')[1]?.textContent==='Vault'",
+            );
+            click(&editor, ".set-line:nth-child(2) .move:last-child");
+            wait(
+                &panel,
+                "document.querySelectorAll('nav .name')[2]?.textContent==='Vault'",
             );
             click(&editor, ".reorder");
             click(&editor, ".list-tools button:last-child");
@@ -371,13 +420,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 &panel,
                 "document.querySelector('#count').textContent==='1개 켜짐'",
             );
-            click(&panel, ".toggle[aria-label=VIP]");
-            wait(
-                &panel,
-                "document.querySelector('#count').textContent==='2개 켜짐'",
-            );
-            assert!(dir.join("session/vip-192.0.2.1.pending").is_file());
-            // Exercise the real Quit command; the parent checks cleanup before restart.
+            assert!(!dir.join("session/vip-192.0.2.1.pending").exists());
             panel
                 .eval("document.querySelector('#quit').click()")
                 .unwrap();
@@ -395,7 +438,7 @@ fn check_hosts_warning(dir: &std::path::Path, editor: &WebviewWindow, panel: &We
     let marker = dir.join("session/vip-192.0.2.12.pending");
     let alias = dir.join("session/mock-vip-192.0.2.12");
     std::fs::write(&alias, "unknown").unwrap();
-    std::fs::write(&marker, "").unwrap();
+    crate::config::write_fixture(&marker, "").unwrap();
     tauri::Emitter::emit(editor.app_handle(), "changed", ()).unwrap();
     for window in [editor, panel] {
         wait(window,"document.querySelector('#proxy-error:not([hidden])')?.textContent.includes('192.0.2.12')");
@@ -406,6 +449,36 @@ fn check_hosts_warning(dir: &std::path::Path, editor: &WebviewWindow, panel: &We
         "document.querySelector('output').textContent.includes('변경 실패')",
     );
     check_tray(panel, "확인 필요 1건 · 0개 켜짐");
+    assert!(marker.exists());
+    // 포커스 이동 없이 종료 실패 직후 두 창 모두 실제 개수를 다시 조회해야 한다.
+    for window in [editor, panel] {
+        window
+            .eval("document.querySelector('#count').textContent='stale'")
+            .unwrap();
+        wait(
+            window,
+            "document.querySelector('#count').textContent==='stale'",
+        );
+    }
+    click(panel, "#quit");
+    wait(
+        panel,
+        "document.querySelector('dialog .danger')?.textContent.includes('경고 확인')",
+    );
+    for window in [editor, panel] {
+        wait(
+            window,
+            "document.querySelector('#count').textContent==='0개 켜짐'",
+        );
+    }
+    check_tray(panel, "확인 필요 1건 · 0개 켜짐");
+    click(panel, "dialog button");
+    crate::request_quit(editor.app_handle().clone());
+    wait(
+        editor,
+        "document.querySelector('dialog .danger')?.textContent.includes('경고 확인')",
+    );
+    click(editor, "dialog button");
     assert!(marker.exists());
     std::fs::remove_file(alias).unwrap();
     click(panel, "#off");
@@ -687,14 +760,7 @@ fn check_immediate_toggle(window: &WebviewWindow, selector: &str, buttons: &str)
     assert_eq!(eval(window, &js), "true", "immediate switch feedback");
 }
 
-fn check_authorization_wait(
-    dir: &std::path::Path,
-    editor: &WebviewWindow,
-    panel: &WebviewWindow,
-    server: std::net::TcpListener,
-    port: u16,
-) {
-    use std::io::{Read, Write};
+fn check_authorization_wait(dir: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) {
     let before = std::fs::read(dir.join("mock-hosts")).unwrap();
     let hold = dir.join("hold-auth");
     std::fs::write(&hold, "").unwrap();
@@ -707,31 +773,11 @@ fn check_authorization_wait(
         );
         thread::sleep(Duration::from_millis(20));
     }
-    let echo = thread::spawn(move || {
-        let (mut conn, _) = server.accept().unwrap();
-        let mut data = [0; 1];
-        for _ in 0..4 {
-            conn.read_exact(&mut data).unwrap();
-            conn.write_all(&data).unwrap();
-        }
-    });
     let start = Instant::now();
     for window in [editor, panel] {
         window.eval(r#"window.authProbes = 0; for(let i=0;i<16;i++) window.__TAURI_INTERNALS__.invoke("snapshot").catch(e=>{if(e==="SESSION_BUSY")window.authProbes++})"#).unwrap();
     }
     editor.eval(r#"window.queued = false; window.__TAURI_INTERNALS__.invoke("change",{request:{action:"zsh",target:false}}).then(()=>window.queued=true)"#).unwrap();
-    let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    for i in 0..4 {
-        client.write_all(&[i]).unwrap();
-        let mut data = [0; 1];
-        client.read_exact(&mut data).unwrap();
-        assert_eq!(data, [i]);
-    }
-    echo.join().unwrap();
-    let tcp = start.elapsed();
     for window in [editor, panel] {
         wait(window, "window.authProbes===16");
     }
@@ -739,7 +785,7 @@ fn check_authorization_wait(
     assert_eq!(eval(editor, "window.queued"), "false");
     panel.eval(r#"window.__TAURI_INTERNALS__.invoke("quit").catch(e=>window.quitBusy=String(e).includes("진행 중"))"#).unwrap();
     wait(panel, "window.quitBusy===true");
-    check_tray(panel, "1개 켜짐");
+    check_tray(panel, "모두 꺼짐");
     assert!(start.elapsed() < Duration::from_secs(4));
     std::fs::remove_file(hold).unwrap();
     wait(editor, "window.queued===true");
@@ -747,13 +793,14 @@ fn check_authorization_wait(
     wait(panel, "document.querySelector('.toggle[aria-label=\"Local API\"]').getAttribute('aria-checked')==='false' && document.querySelector('footer').getBoundingClientRect().top===window.actionTop");
     println!("PASS: immediate animated switches, error rollback and stable action bars");
     assert_eq!(std::fs::read(dir.join("mock-hosts")).unwrap(), before);
-    println!("PASS: mock auth, 4 TCP round trips {tcp:?}, 32 snapshot replies in two windows {probes:?}, busy quit, cancellation and queued change");
+    println!("PASS: mock auth, 32 snapshot replies in two windows {probes:?}, busy quit, cancellation and queued change");
 }
 
 fn check_keychain_auth(dir: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) {
     let hold = dir.join("hold-auth");
     let started = dir.join("auth-started");
-    let path = dir.join("session/config.json");
+    let path =
+        dir.join("Library/Application Support/io.github.orsay9.devswitch/session/config.json");
     let before = std::fs::read(&path).unwrap();
     wait(
         editor,
@@ -828,7 +875,7 @@ fn check_keychain_draft(dir: &std::path::Path, editor: &WebviewWindow, panel: &W
     wait(editor, "!document.hasFocus()");
     std::fs::remove_file(flag).unwrap();
     click(panel, "#manage");
-    wait(editor,"document.hasFocus() && !!document.querySelector('.secret .replace') && document.querySelector('.secret details input:last-of-type').value.length===64");
+    wait(editor,"document.hasFocus() && !!document.querySelector('.secret .replace') && document.querySelector('.secret details input:last-of-type').value==='API_TOKEN'");
     assert_eq!(eval(editor, draft), "true");
     click(editor, "#home");
     wait(editor, "!!document.querySelector('dialog[open]')");
@@ -897,7 +944,7 @@ fn check_copy_import(editor: &WebviewWindow, panel: &WebviewWindow) {
     paste();
     click(editor, ".dotenv .primary");
     wait(editor, "document.querySelectorAll('.pair textarea.masked').length===4 && !document.querySelector('dialog')");
-    wait(editor, "document.querySelectorAll('.pick').length===4");
+    wait(editor, "document.querySelectorAll('.pick').length===3");
     click(editor, ".import-env");
     eval(
         editor,
@@ -909,7 +956,7 @@ fn check_copy_import(editor: &WebviewWindow, panel: &WebviewWindow) {
     wait(editor, "!document.querySelector('dialog')");
     click(editor, "article .primary");
     wait(editor, "!document.querySelector('main').inert");
-    wait(editor, "document.querySelectorAll('.pick').length===5 && document.querySelector('.selected .name')?.textContent==='Copy' && document.querySelector('#count').textContent==='1개 켜짐'");
+    wait(editor, "document.querySelectorAll('.pick').length===4 && document.querySelector('.selected .name')?.textContent==='Copy' && document.querySelector('#count').textContent==='1개 켜짐'");
     tray_click(panel, true);
     wait(panel, "document.querySelector('.toggle[aria-label=Copy]')?.getAttribute('aria-checked')==='false' && document.querySelector('.toggle[aria-label=Session]').getAttribute('aria-checked')==='true'");
     click(panel, ".toggle[aria-label=Copy]");
@@ -945,7 +992,7 @@ fn check_interrupted(path: &std::path::Path, editor: &WebviewWindow, panel: &Web
     let id = |name: &str| &config.sets.iter().find(|s| s.name == name).unwrap().id;
     let log = path.join("switch-pending.json");
     let record = serde_json::json!({"token":"smoke","on":id("Copy"),"off":[id("Session")]});
-    std::fs::write(&log, record.to_string()).unwrap();
+    crate::config::write_fixture(&log, record.to_string()).unwrap();
     for window in [editor, panel] {
         eval(window, "window.dispatchEvent(new Event('focus'));true");
         wait(
@@ -964,7 +1011,7 @@ fn check_interrupted(path: &std::path::Path, editor: &WebviewWindow, panel: &Web
     );
     click(editor, ".testing button");
     click(editor, "dialog .danger");
-    wait(panel,"!document.querySelector('nav .state.warning') && document.querySelectorAll('.toggle').length===4");
+    wait(panel,"!document.querySelector('nav .state.warning') && document.querySelectorAll('.toggle').length===3");
     check_tray(editor, "모두 꺼짐");
     assert!(!log.exists());
     click(editor, "#home");
@@ -1152,9 +1199,9 @@ fn check_profile_group(editor: &WebviewWindow, panel: &WebviewWindow) {
 
 fn check_profiles(dir: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) {
     wait(panel,"!document.querySelector('.profile-group') && document.querySelector('.nav-meta span').textContent==='세트'");
-    for (name, member, color) in [("Local", 2, "000000"), ("QA", 4, "fFffFf")] {
+    for (name, member, color) in [("Local", 2, "000000"), ("QA", 3, "fFffFf")] {
         click(editor, ".new-profile");
-        wait(editor,"document.querySelectorAll('.members input').length===4 && document.querySelectorAll('.swatches button').length===8");
+        wait(editor,"document.querySelectorAll('.members input').length===3 && document.querySelectorAll('.swatches button').length===8");
         for n in 1..=8 {
             click(editor, &format!(".swatches button:nth-child({n})"));
             wait(editor,"document.querySelectorAll('.swatches button[aria-pressed=true]').length===1 && document.querySelector('[aria-label=HEX]').value.length===7");
@@ -1304,7 +1351,7 @@ fn check_profiles(dir: &std::path::Path, editor: &WebviewWindow, panel: &Webview
     click(editor, ".profile-editor .danger");
     click(editor, "dialog:not(.profile-editor) .danger");
     for window in [editor, panel] {
-        wait(window,"document.querySelectorAll('.profile-line').length===2 && document.querySelectorAll('nav .block').length===5 && document.querySelector('#count').textContent==='0개 켜짐'");
+        wait(window,"document.querySelectorAll('.profile-line').length===2 && document.querySelectorAll('nav .block').length===4 && document.querySelector('#count').textContent==='0개 켜짐'");
     }
     println!(
         "PASS: palette changes in both windows, unset, warning and deletion without deleting sets"

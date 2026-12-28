@@ -220,47 +220,60 @@ fn hosts_cancel_restores_prior_profile_and_off_only_transition_preserves_shared_
 }
 
 #[test]
-fn proxy_profile_conflict_preserves_listener_on_bind_failure_and_rejects_missing_marker() {
-    use std::net::TcpListener;
-    let (dir, mut s) = fixture();
-    let available = TcpListener::bind("127.0.0.1:0").unwrap();
-    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
-    for (id, socket) in [("one", &available), ("two", &busy)] {
-        s.edit(
-            "".into(),
-            Some(Set {
-                id: id.into(),
-                name: id.into(),
-                data: Data::Proxy {
-                    all_programs: true,
-                    program: String::new(),
-                    vip: "192.0.2.9".into(),
-                    port: socket.local_addr().unwrap().port(),
-                    target: "127.0.0.1:1300".parse().unwrap(),
-                },
-            }),
-        )
+fn mixed_profiles_fail_before_any_changes_in_both_orders() {
+    let (dir, mut s) = legacy_fixture();
+    s.edit("".into(), Some(set("keep", &[("OTHER", "user")])))
         .unwrap();
+    s.edit(
+        "".into(),
+        Some(Set {
+            id: "h".into(),
+            name: "Hosts".into(),
+            data: Data::Hosts {
+                content: "127.0.0.1 local.test".into(),
+            },
+        }),
+    )
+    .unwrap();
+    s.edit_profile("", Some(profile("p", &["keep"]))).unwrap();
+    s.switch_profile("p", true).unwrap();
+    for members in [["vip", "h", "dev"], ["dev", "h", "vip"]] {
+        let mixed = profile("mixed", &members);
+        assert!(s.edit_profile("", Some(mixed.clone())).is_err());
+        s.config.profiles.push(mixed);
+        s.config.store(&dir.path().join("config.json")).unwrap();
+        let before = s.journal.clone();
+        s.env.writes.set(0);
+        s.hosts.requests.set(0);
+        use crate::proxy::{ADD_CALLS, AUTH_CALLS, LISTEN_CALLS};
+        AUTH_CALLS.set(0);
+        ADD_CALLS.set(0);
+        LISTEN_CALLS.set(0);
+        s.hosts.cancel = true;
+        assert!(s
+            .switch_profile("mixed", true)
+            .err()
+            .unwrap()
+            .contains("Proxy"));
+        assert!(
+            s.journal == before
+                && s.owned.contains("keep")
+                && s.selected_profile.as_deref() == Some("p")
+        );
+        assert_eq!((s.env.writes.get(), s.hosts.requests.get()), (0, 0));
+        assert_eq!(
+            (AUTH_CALLS.get(), ADD_CALLS.get(), LISTEN_CALLS.get()),
+            (0, 0, 0)
+        );
+        for file in [
+            "hosts-state.json",
+            "switch-pending.json",
+            "vip-192.0.2.1.pending",
+        ] {
+            assert!(!dir.path().join(file).exists());
+        }
+        s.edit_profile("mixed", None).unwrap();
     }
-    drop(available);
-    assert!(s
-        .edit_profile("", Some(profile("conflict", &["one", "two"])))
-        .is_err());
-    s.edit_profile("", Some(profile("local", &["one"])))
-        .unwrap();
-    s.edit_profile("", Some(profile("remote", &["dev", "two"])))
-        .unwrap();
-    s.switch_profile("local", true).unwrap();
-    let p = s.switch_profile("remote", true).unwrap().unwrap();
-    assert!(s.replace(p.token).is_err());
-    assert!(s.proxies.healthy("one") && s.journal.is_empty() && s.interrupted().unwrap().is_none());
-    let p = s.switch_profile("remote", true).unwrap().unwrap();
-    let marker = dir.path().join("vip-192.0.2.9.pending");
-    fs::remove_file(&marker).unwrap();
-    assert!(s.replace(p.token).is_err());
-    assert!(s.proxies.healthy("one") && s.journal.is_empty());
-    fs::write(marker, "").unwrap();
-    s.stop_proxies().unwrap();
 }
 
 #[test]
@@ -334,4 +347,46 @@ fn profile_off_rechecks_ownership_and_rolls_back_on_cancel() {
     s.switch_profile("local", false).unwrap();
     assert!(s.journal.is_empty() && s.hosts.ids().unwrap().is_empty());
     assert!(s.selected_profile.is_none() && s.owned.is_empty());
+}
+
+#[test]
+fn audit_manual_reactivation_after_failed_profile_restore() {
+    for confirm in [false, true] {
+        let (_dir, mut s) = fixture();
+        s.edit("".into(), Some(set("old", &[("X", "old")])))
+            .unwrap();
+        s.edit("".into(), Some(set("new", &[("Z", "new")])))
+            .unwrap();
+        s.edit_profile("", Some(profile("p", &["old"]))).unwrap();
+        s.edit_profile("", Some(profile("q", &["new"]))).unwrap();
+        s.switch_profile("p", true).unwrap();
+        let t = s.switch_profile("q", true).unwrap().unwrap().token;
+        s.env.fail = Some("Z".into());
+        s.env.external_on_failure = Some("X".into());
+        assert!(s.replace(t).is_err());
+        assert_eq!(s.env.read("X").unwrap().as_deref(), Some("outside"));
+        assert!(!s.journal.contains_key("old"));
+        s.acknowledge(&s.interrupted().unwrap().unwrap().token)
+            .unwrap();
+        s.env.fail = None;
+        s.env.write("X", None).unwrap();
+        if confirm {
+            s.edit("".into(), Some(set("manual", &[("X", "other")])))
+                .unwrap();
+            s.activate("manual").unwrap();
+            let t = s.activate("old").unwrap().unwrap().token;
+            s.replace(t).unwrap();
+        } else {
+            s.activate("old").unwrap();
+        }
+        assert_eq!(s.env.read("X").unwrap().as_deref(), Some("old"));
+        if s.selected_profile.as_deref() == Some("p") {
+            s.switch_profile("p", false).unwrap();
+        }
+        assert_eq!(
+            s.env.read("X").unwrap().as_deref(),
+            Some("old"),
+            "profile OFF removed manually reactivated set"
+        );
+    }
 }

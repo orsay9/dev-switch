@@ -1,5 +1,5 @@
 {
-  "identifier": "demo",
+  "identifier": "devswitch",
   "windows": ["switcher", "manager"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

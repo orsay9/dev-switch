@@ -43,6 +43,9 @@ struct State {
     permissions: Option<[u8; 32]>,
     // 전환 중 종료되더라도 쓰기 전후 두 상태를 구별한다.
     pending: Option<(Owned, String)>,
+    // osascript 종료가 Perl 작성기의 종료를 보장하지 않는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    writer: Option<(i32, String)>,
 }
 
 impl State {
@@ -88,6 +91,8 @@ pub struct Hosts {
     record: PathBuf,
     #[cfg(test)]
     pub cancel: bool,
+    #[cfg(test)]
+    pub requests: std::cell::Cell<usize>,
 }
 
 fn marker(line: &[u8]) -> bool {
@@ -206,7 +211,7 @@ impl Hosts {
         let path = {
             let p = dir.join("mock-hosts");
             if !p.try_exists().map_err(|_| IO)? {
-                fs::write(&p, b"127.0.0.1 localhost").map_err(|_| IO)?;
+                crate::config::write_fixture(&p, b"127.0.0.1 localhost").map_err(|_| IO)?;
             }
             p
         };
@@ -218,6 +223,8 @@ impl Hosts {
             record: dir.join("hosts-state.json"),
             #[cfg(test)]
             cancel: false,
+            #[cfg(test)]
+            requests: Default::default(),
         })
     }
     fn load(&self) -> Result<State> {
@@ -252,10 +259,38 @@ impl Hosts {
             Err(_) if state.verify => return Err(VERIFY.into()),
             result => result?,
         };
+        if let Some((pid, ref before)) = state.writer {
+            let (_, after) = state.pending.as_ref().ok_or(IO)?;
+            // 신호 0은 프로세스를 변경하지 않는다. 권한 거부도 종료 근거가 아니다.
+            if pid <= 1
+                || !state.verify
+                || unsafe { libc::kill(pid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+            {
+                return Err("Hosts 응답 유실 · 작성기 종료 확인 후 복원을 재시도하세요.".into());
+            }
+            let hash = digest(&bytes);
+            if hash != *before && hash != *after {
+                return Err(DAMAGED.into());
+            }
+        }
         Ok((state, bytes))
     }
     pub fn ids(&self) -> Result<BTreeSet<String>> {
         Ok(self.load()?.recorded_ids())
+    }
+    #[cfg(any(test, not(feature = "smoke")))]
+    pub fn validate_record(&self, config: &Config) -> Result<()> {
+        let state = self.load()?;
+        for item in std::iter::once(&state.current).chain(state.pending.as_ref().map(|(v, _)| v)) {
+            let (block, _) = item.render(config)?;
+            if (block.is_empty() && *item != Owned::default())
+                || (!block.is_empty() && item.hash != digest(block.as_bytes()))
+            {
+                return Err(DAMAGED.into());
+            }
+        }
+        Ok(())
     }
     pub fn needs_recovery(&self) -> Result<bool> {
         let state = self.load()?;
@@ -412,27 +447,33 @@ impl Hosts {
         if after.len() > 8 * 1024 * 1024 {
             return Err("Hosts 파일이 너무 큽니다.".into());
         }
-        let permissions = self.permissions()?;
+        let ticket = self.permissions()?;
+        let (pid, permissions) = ticket;
         let pending = State {
             current: current.clone(),
             pending: Some((next.clone(), digest(&after))),
+            writer: Some((pid, digest(&before))),
             // 교체 후 응답이나 최종 저장 전에 중단돼도 검증은 남아야 한다.
             verify: true,
             permissions: Some(permissions),
         };
         self.save(&state, &pending)?;
-        let result = self.write(&before, range, &block, &permissions);
+        let result = self.write(&before, range, &block, &ticket);
+        if result.as_ref().err().map(String::as_str) == Some(writer::DISCONNECTED) {
+            return result;
+        }
         let observed = self.read()?;
         let applied = observed == after;
         if !applied && observed != before {
             return Err("Hosts 변경 결과 미확인 · 관리 구간과 외부 편집을 확인하세요.".into());
         }
-        let verify = applied && result.is_err();
+        let verify = result.is_err();
         self.save(
             &pending,
             &State {
                 current: if applied { next } else { current },
                 pending: None,
+                writer: None,
                 verify,
                 permissions: verify.then_some(permissions),
             },

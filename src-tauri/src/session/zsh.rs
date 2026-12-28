@@ -10,6 +10,8 @@ use std::{
 };
 
 mod install;
+#[cfg(any(test, not(feature = "smoke")))]
+pub(crate) use install::detached;
 #[cfg(test)]
 pub(super) use install::test_block;
 pub use install::{configure, status, LinkState};
@@ -72,8 +74,12 @@ pub(super) fn forget(dir: &Path, keys: impl Iterator<Item = String>) -> Result<(
 fn save_history(dir: &Path, history: &History) -> Result<()> {
     let save = || -> io::Result<()> {
         let temp = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(temp.as_file(), history)?;
+        let bytes = serde_json::to_vec(history)?;
+        temp.as_file().write_all(&bytes)?;
         temp.as_file().sync_all()?;
+        if !install::stage_history(dir, &bytes).map_err(io::Error::other)? {
+            return Ok(());
+        }
         temp.persist(dir.join("zsh-history.json"))?;
         Ok(())
     };
@@ -216,7 +222,7 @@ mod tests {
             .entry("a".into())
             .or_default()
             .insert("EXAMPLE".into(), r);
-        fs::write(
+        crate::config::write_fixture(
             dir.join("recovery.json"),
             serde_json::to_vec(&journal).unwrap(),
         )
@@ -236,7 +242,8 @@ mod tests {
             serde_json::json!({"confirmed":true,"session":"login","empty":false,"written":fake});
         let journal =
             serde_json::json!({"set":{"API_TOKEN":record,"PATH":record,"DYLD_TEST":record}});
-        fs::write(dir.path().join("recovery.json"), journal.to_string()).unwrap();
+        crate::config::write_fixture(dir.path().join("recovery.json"), journal.to_string())
+            .unwrap();
         assert_eq!(
             changes(&Mock("login", Some(fake)), dir.path(), |_| None).unwrap(),
             b"set\0API_TOKEN\0Bearer simulated-only-42\0"
@@ -253,7 +260,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        let dir = home.join("Library/Application Support/app.devswitch.demo/session");
+        let dir = home.join("Library/Application Support/io.github.orsay9.devswitch/session");
         fs::create_dir_all(&dir).unwrap();
         let bridge = dir.join("zsh-bridge");
         fs::write(&bridge, b"#!/bin/sh\n/bin/cat \"$HOME/records\"\n").unwrap();
