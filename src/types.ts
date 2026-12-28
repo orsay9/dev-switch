@@ -30,7 +30,7 @@ export type Secret = {
   key: string;
   state: "empty" | "registered" | "missing" | "unknown";
   account: string | null;
-  customAccount?: string;
+  migrationAccount?: string;
   label?: string;
   service?: string;
   legacy?: boolean;

@@ -636,16 +636,6 @@ fn releasing_owner_clears_stale_conflicts() {
     }
 }
 
-fn custom_account(draft: &mut Set) {
-    let Data::Environment { variables } = &mut draft.data else {
-        panic!()
-    };
-    let Variable::Keychain(s) = &mut variables[1] else {
-        panic!()
-    };
-    s.account = Some("dev-user".into());
-}
-
 fn secret_set(id: &str, reference: &str) -> Set {
     let mut draft = set(id, &[("REGION", "local")]);
     if let Data::Environment { variables } = &mut draft.data {
@@ -669,11 +659,12 @@ fn keychain_scopes_same_key_to_one_set_and_preserves_other_items() {
         .items
         .insert(unrelated.clone(), ("external".into(), 11));
     for id in ["first", "second"] {
-        let mut draft = secret_set(id, "");
+        let draft = secret_set(id, "");
         if id == "second" {
-            custom_account(&mut draft);
+            keychain::saved_named(&mut s, draft, Some("dev-user"));
+        } else {
+            s.edit("".into(), Some(draft)).unwrap();
         }
-        s.edit("".into(), Some(draft)).unwrap();
         s.secret(id, "API_TOKEN", Add).unwrap();
         assert!(s.secret(id, "API_TOKEN", Add).is_err());
         assert!(s.switch(id, true).is_err());
@@ -795,20 +786,21 @@ fn keychain_addresses_are_stable_until_unregistered_and_never_switch() {
     let (_dir, mut s) = fixture();
     for id in ["first", "second"] {
         let mut draft = secret_set(id, "");
-        if id == "second" {
-            custom_account(&mut draft);
-        }
         if let Data::Environment { variables } = &mut draft.data {
             variables.remove(0);
         }
-        s.edit("".into(), Some(draft)).unwrap();
+        if id == "second" {
+            keychain::saved_named(&mut s, draft, Some("dev-user"));
+        } else {
+            s.edit("".into(), Some(draft)).unwrap();
+        }
         assert!(s.switch(id, true).is_err());
         s.secret(id, "API_TOKEN", Add).unwrap();
     }
     let address =
         |s: &Session<Fake>| s.rows().unwrap()[1]["data"]["variables"][0]["account"].clone();
     let original = address(&s);
-    assert_eq!(original, "API_TOKEN");
+    assert_eq!(original, "DevSwitch");
     assert_ne!(
         original,
         s.rows().unwrap()[2]["data"]["variables"][0]["account"]
@@ -1365,12 +1357,22 @@ fn duplicate_mixed_set_never_inherits_a_keychain_reference() {
         .secret("copy", "API_TOKEN", secrets::Operation::Add)
         .is_err());
     let mut draft = secret_set("copy", "");
-    custom_account(&mut draft);
+    let Data::Environment { variables } = &mut draft.data else {
+        panic!()
+    };
+    let Variable::Keychain(secret) = &mut variables[1] else {
+        panic!()
+    };
+    secret.key = "COPY_TOKEN".into();
     s.edit("copy".into(), Some(draft)).unwrap();
-    s.secret("copy", "API_TOKEN", secrets::Operation::Add)
+    s.secret("copy", "COPY_TOKEN", secrets::Operation::Add)
         .unwrap();
     assert_eq!(s.vault.items.len(), 2);
-    s.secret("copy", "API_TOKEN", secrets::Operation::Remove)
+    assert!(s
+        .vault
+        .items
+        .contains_key(&("COPY_TOKEN".into(), "DevSwitch".into())));
+    s.secret("copy", "COPY_TOKEN", secrets::Operation::Remove)
         .unwrap();
     s.edit("copy".into(), None).unwrap();
     assert_eq!(s.rows().unwrap()[1], rows[1]);

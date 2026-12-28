@@ -31,7 +31,7 @@ export function resetEditor() {
 function savedKey(row?: Row) {
   const data = row?.data;
   const fields = data?.kind === "environment"
-    ? data.variables.map(v => v.source === "keychain" ? { source: v.source, key: v.key, account: v.customAccount } : v)
+    ? data.variables.map(v => v.source === "keychain" ? { source: v.source, key: v.key } : v)
     : data;
   return JSON.stringify([row?.id, row?.name, row?.restoreOnQuit, fields]);
 }
@@ -128,7 +128,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
       fields.replaceChildren(element("h3", "원본 VIP 또는 도메인 · 포트"), source,
         element("h3", "연결할 물리 IP · 포트"), destination);
     } else if (kind.value === "keychain") {
-      help.textContent = "키 이름과 계정은 공개될 수 있는 조회 정보입니다. 저장 후 보안 입력창에 비밀값을 등록하세요. 교체와 등록 해제에는 Mac 본인 인증이 필요합니다. 등록을 해제하면 Keychain에서도 삭제됩니다.";
+      help.textContent = "키 이름을 저장한 뒤 ‘등록…’을 누르세요. 교체와 등록 해제에는 본인 인증이 필요하며, 해제하면 Keychain에서도 삭제됩니다.";
       const list = row ? vars : keys;
       if (!list.children.length) addSecretTo(list);
       fields.replaceChildren(list, button("＋ 비밀키 추가", () => {
@@ -160,7 +160,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
       (kind.value === "keychain" && !row ? keys : vars).querySelectorAll(".pair"),
       (pair) => {
         if (pair.classList.contains("secret"))
-          return { source: "keychain", key: pair.querySelector("input")!.value, account: pair.querySelector<HTMLInputElement>(".account")!.value || null, secretRef: "" };
+          return { source: "keychain", key: pair.querySelector("input")!.value, secretRef: "" };
         return plainRows.get(pair)!();
       },
     ).filter(variable => variable !== undefined);

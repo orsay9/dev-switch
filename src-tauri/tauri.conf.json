@@ -1,6 +1,6 @@
 {
   "productName": "DevSwitch",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "identifier": "io.github.orsay9.devswitch",
   "build": {
     "beforeDevCommand": "npm run dev",
