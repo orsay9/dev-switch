@@ -188,6 +188,7 @@ fn hosts_cancel_restores_prior_profile_and_off_only_transition_preserves_shared_
         s.edit(
             "".into(),
             Some(Set {
+                restore_on_quit: false,
                 id: id.into(),
                 name: id.into(),
                 data: Data::Hosts {
@@ -227,6 +228,7 @@ fn mixed_profiles_fail_before_any_changes_in_both_orders() {
     s.edit(
         "".into(),
         Some(Set {
+            restore_on_quit: false,
             id: "h".into(),
             name: "Hosts".into(),
             data: Data::Hosts {
@@ -314,6 +316,7 @@ fn profile_off_rechecks_ownership_and_rolls_back_on_cancel() {
     s.edit(
         String::new(),
         Some(Set {
+            restore_on_quit: false,
             id: "api".into(),
             name: "API".into(),
             data: Data::Hosts {

@@ -33,7 +33,7 @@ function savedKey(row?: Row) {
   const fields = data?.kind === "environment"
     ? data.variables.map(v => v.source === "keychain" ? { source: v.source, key: v.key, account: v.customAccount } : v)
     : data;
-  return JSON.stringify([row?.id, row?.name, fields]);
+  return JSON.stringify([row?.id, row?.name, row?.restoreOnQuit, fields]);
 }
 
 export function renderEditor(article: HTMLElement, row: Row | undefined, actions: Actions) {
@@ -114,7 +114,13 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
   if (row?.data?.kind === "environment") row.data.variables.forEach(addVar);
   else addVar();
   const keys = element("div", "", "vars");
+  const restore = element("input");
+  restore.type = "checkbox";
+  restore.checked = !copying && !!row?.restoreOnQuit;
+  const option = element("label", "", "restore-on-quit");
+  option.append(restore, "앱 종료 시 이 세트 끄기");
   function showFields() {
+    option.hidden = kind.value !== "hosts" && kind.value !== "environment";
     if (kind.value === "proxy") {
       name.readOnly = true;
       help.textContent = "Proxy 지원이 중단되었습니다. 저장된 설정만 확인할 수 있습니다." +
@@ -172,7 +178,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
     void change(
       {
         ...(copying ? { action: "duplicate", source: row!.id } : { action: "edit", id: row?.id ?? "" }),
-        draft: { id, name: name.value.trim(), kind: kind.value === "keychain" ? "environment" : kind.value, ...data },
+        draft: { id, name: name.value.trim(), restoreOnQuit: !option.hidden && restore.checked, kind: kind.value === "keychain" ? "environment" : kind.value, ...data },
       },
       "저장했습니다.",
       () => saved(id),
@@ -207,7 +213,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
     }, "duplicate"));
   }
   if (!proxy) actions.append(button(copying ? "복사본 저장" : "저장", save, "primary"));
-  article.append(title, help, element("div", "", "testing"), fields, actions);
+  article.append(title, help, element("div", "", "testing"), fields, option, actions);
   if (copying) {
     article.scrollTop = 0;
     name.focus();

@@ -111,6 +111,12 @@ impl Profile {
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 pub struct Set {
+    #[serde(
+        default,
+        rename = "restoreOnQuit",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub restore_on_quit: bool,
     pub id: String,
     pub name: String,
     #[serde(flatten)]
@@ -431,6 +437,14 @@ impl Config {
             }
             if set.name.trim().is_empty() {
                 return Err("세트 이름을 입력하세요.".into());
+            }
+            if set.restore_on_quit
+                && (set.locked()
+                    || !matches!(set.data, Data::Hosts { .. } | Data::Environment { .. }))
+            {
+                return Err(
+                    "종료 시 복원은 Hosts와 일반 환경변수 세트만 선택할 수 있습니다.".into(),
+                );
             }
             match set.data {
                 Data::Proxy { .. } => {

@@ -1,12 +1,13 @@
 {
   "name": "devswitch",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.2.3",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "clean": "node scripts/clean.mjs",
     "clean:rust": "node scripts/clean.mjs --rust",
+    "test:search": "node --experimental-strip-types --test scripts/search.test.mjs",
     "test:clean": "node --test scripts/clean.test.mjs",
     "check": "tsc --noEmit",
     "build": "npm run check && vite build",

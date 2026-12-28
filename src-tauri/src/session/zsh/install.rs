@@ -739,6 +739,7 @@ mod tests {
             s.edit(
                 "".into(),
                 Some(Set {
+                    restore_on_quit: false,
                     id: "app".into(),
                     name: "App".into(),
                     data: Data::Environment {
