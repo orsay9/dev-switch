@@ -3,6 +3,7 @@ use crate::{config::Variable, environment::Launchctl};
 use std::{cell::RefCell, process::Command, rc::Rc};
 
 mod profiles;
+mod quit;
 mod replacement;
 
 #[derive(Clone, Default)]
@@ -54,6 +55,7 @@ impl Session<Fake> {
 
 pub(super) fn set(id: &str, items: &[(&str, &str)]) -> Set {
     Set {
+        restore_on_quit: false,
         id: id.into(),
         name: id.into(),
         data: Data::Environment {
@@ -125,6 +127,7 @@ fn retired_forward_is_inert_and_old_proxy_stays_scoped() {
 fn proxy_drafts_scope_conflicts_and_never_enable_a_listener() {
     let (_dir, mut session) = fixture();
     let rule = |program: &str, vip: &str, port| Set {
+        restore_on_quit: false,
         id: "draft".into(),
         name: "draft".into(),
         data: Data::Proxy {
@@ -444,6 +447,7 @@ fn mac_new_zsh() {
 fn hosts_manual_conflict_does_not_lock_unrelated_sets() {
     let (dir, mut s) = fixture();
     let host = |id: &str, addr: &str| Set {
+        restore_on_quit: false,
         id: id.into(),
         name: id.into(),
         data: Data::Hosts {
@@ -843,6 +847,7 @@ fn retired_proxy_does_not_bind_or_write_markers() {
 fn legacy_fixture() -> (tempfile::TempDir, Session<Fake>) {
     let (dir, mut s) = fixture();
     s.config.sets.push(Set {
+        restore_on_quit: false,
         id: "vip".into(),
         name: "VIP".into(),
         data: Data::Proxy {
@@ -1206,6 +1211,7 @@ fn validation_rejects_bad_aliases_duplicate_keys_and_invalid_vips() {
         "::1 a A.",
     ] {
         let host = Set {
+            restore_on_quit: false,
             id: "local".into(),
             name: "local".into(),
             data: Data::Hosts {
@@ -1232,6 +1238,7 @@ fn validation_rejects_bad_aliases_duplicate_keys_and_invalid_vips() {
         ("::ffff:192.0.2.1", 1234),
     ] {
         let rule = Set {
+            restore_on_quit: false,
             id: "proxy".into(),
             name: "proxy".into(),
             data: Data::Proxy {
@@ -1256,6 +1263,7 @@ fn legacy_chain_validation_and_non_ipv4_drafts_survive_unrelated_saves() {
         ("mapped", "::ffff:192.0.2.3"),
     ] {
         s.config.sets.push(Set {
+            restore_on_quit: false,
             id: id.into(),
             name: id.into(),
             data: Data::Proxy {
@@ -1390,6 +1398,7 @@ fn duplicate_preserves_hosts_blocks_proxy_and_rejects_stale_writes() {
         ),
     ] {
         let original = Set {
+            restore_on_quit: false,
             id: source.into(),
             name: source.into(),
             data,
@@ -1469,6 +1478,7 @@ fn audit_mixed_round_trip_100_cycles_with_restart_and_manual_lines() {
         s.edit(
             "".into(),
             Some(Set {
+                restore_on_quit: false,
                 id: id.into(),
                 name: id.into(),
                 data: Data::Hosts {

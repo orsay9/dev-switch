@@ -48,6 +48,7 @@ pub fn run_twice() {
             config.sets.insert(
                 2,
                 crate::config::Set {
+                    restore_on_quit: false,
                     id: "vip".into(),
                     name: "VIP".into(),
                     data: crate::config::Data::Proxy {
@@ -79,6 +80,11 @@ pub fn run_twice() {
                 b"invalid legacy data"
             );
             assert!(!legacy.join("use-session").exists());
+            assert_eq!(
+                std::fs::read(data.join("session/mock-hosts")).unwrap(),
+                b"127.0.0.1 localhost"
+            );
+            println!("PASS: selected Hosts restored on menu quit after cancelled authorization");
         }
     }
 }
@@ -120,6 +126,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             assert!(!panel.is_visible().unwrap() && panel_presented(&panel, false));
             if std::env::var("DEVSWITCH_SMOKE_PHASE").unwrap() == "restart" {
                 wait(&editor,"Array.from(document.querySelectorAll('.open-set .name'),n=>n.textContent).join('|')==='Local API|Session|VIP|Vault|Copy' && document.querySelector('#count').textContent==='1개 켜짐'");
+                check_search(&editor);
                 for window in [&editor, &panel] {
                     wait(window, "!document.querySelector('.profile-apply[aria-current=true]') && Array.from(document.querySelectorAll('.profile-line .name'),n=>n.textContent).join('|')==='QA|Local|Mixed' && document.querySelector('.profile-line .profile-dot').style.backgroundColor==='rgb(255, 255, 255)'");
                 }
@@ -179,7 +186,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 );
                 println!("PASS: legacy Proxy read-only, mixed profile rejected in both windows, Hosts preserved until disable all");
                 println!("PASS: restart retained session order and ignored legacy demo data");
-                return;
+                check_quit_restore(&dir.join("session"), &editor, &panel);
             }
             wait(
                 &editor,
@@ -1195,6 +1202,90 @@ fn check_profile_group(editor: &WebviewWindow, panel: &WebviewWindow) {
     wait(panel,"document.querySelector('#count').textContent==='0개 켜짐' && document.querySelector('output').textContent==='모두 껐습니다.'");
     wait(panel, "document.querySelector('output').textContent===''");
     println!("PASS: profile drag, group layout and collapse, partial apply, profile off in both windows, independent sets and toast timeout");
+}
+
+fn check_quit_restore(dir: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) -> ! {
+    click(editor, "nav .keychain .pick");
+    wait(editor, "!!document.querySelector('.secret') && !document.querySelector('.restore-on-quit:not([hidden])')");
+    click(editor, "nav .block:first-child .pick");
+    wait(editor,"document.querySelector('.title input')?.value==='Local API' && !document.querySelector('.restore-on-quit input').checked");
+    click(editor, ".title .toggle");
+    wait(editor,"document.querySelector('fieldset').disabled && !document.querySelector('.restore-on-quit input').disabled");
+    click(editor, ".restore-on-quit input");
+    click(editor, ".primary");
+    wait(editor,"document.querySelector('output').textContent.includes('저장했습니다') && document.querySelector('.restore-on-quit input').checked");
+    click(editor, ".duplicate");
+    wait(editor, "!!document.querySelector('.cancel-copy') && !document.querySelector('.restore-on-quit input').checked");
+    click(editor, ".cancel-copy");
+    let file = dir.join("mock-hosts");
+    let before = std::fs::read(&file).unwrap();
+    assert_ne!(before, b"127.0.0.1 localhost");
+    editor.close().unwrap();
+    check_dock(editor, false);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let hold = dir.join("hold-auth");
+    let started = dir.join("auth-started");
+    if started.exists() {
+        std::fs::remove_file(&started).unwrap();
+    }
+    std::fs::write(&hold, "").unwrap();
+    crate::request_quit(editor.app_handle().clone());
+    let start = Instant::now();
+    while !started.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "quit authorization not reached"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::remove_file(hold).unwrap();
+    wait(editor,"document.querySelector('output').textContent.includes('종료 보류') && document.querySelector('output').textContent.includes('인증 취소')");
+    assert!(editor.is_visible().unwrap());
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    click(panel, "#quit");
+    thread::sleep(Duration::from_secs(10));
+    panic!("selected quit retry timed out");
+}
+
+fn check_search(editor: &WebviewWindow) {
+    let search = |query: &str, expected: &str| {
+        let script = r#"(() => {
+            const input = document.querySelector('.dashboard input[type=search]');
+            input.focus();
+            input.value = 'QUERY';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            return document.activeElement === input &&
+                Array.from(document.querySelectorAll('.open-set .name'), n => n.textContent).join('|') === 'EXPECTED' &&
+                !document.querySelector('.reorder, .profile-reorder');
+        })()"#;
+        assert_eq!(
+            eval(
+                editor,
+                &script.replace("QUERY", query).replace("EXPECTED", expected)
+            ),
+            "true",
+            "search {query}"
+        );
+    };
+    search("  sMoKe.Te  ", "Local API");
+    search("db_pass", "Session|Copy");
+    search("miXed", "Session|VIP");
+    wait(editor,"document.querySelectorAll('.profile-line').length===1 && document.querySelector('.profile-apply').disabled");
+    search("changed placeholder", "");
+    search("test", "Local API");
+    search("127.0.0.1", "");
+    search("Vau", "Vault");
+    click(editor, ".stats .active");
+    wait(editor,"!!document.querySelector('.set-list .empty') && document.querySelector('.stats .all strong').textContent==='5'");
+    search("smoke", "Local API");
+    assert_eq!(eval(editor,"document.querySelector('.dashboard input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));true"),"true");
+    wait(editor,"document.querySelector('.dashboard input').value==='' && document.querySelectorAll('.open-set').length===1");
+    click(editor, ".stats .all");
+    wait(
+        editor,
+        "!!document.querySelector('.reorder') && !!document.querySelector('.profile-reorder')",
+    );
+    println!("PASS: search scope, profile membership, filter, input focus and ordering");
 }
 
 fn check_profiles(dir: &std::path::Path, editor: &WebviewWindow, panel: &WebviewWindow) {

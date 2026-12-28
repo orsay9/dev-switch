@@ -49,6 +49,7 @@ fn stale_confirmation_external_edit_and_keychain_are_blocked() {
     add(
         &mut s,
         Set {
+            restore_on_quit: false,
             id: "key".into(),
             name: "key".into(),
             data: Data::Environment {
@@ -150,6 +151,7 @@ fn hosts_aliases_cancel_manual_edit_and_atomic_replacement() {
         add(
             &mut s,
             Set {
+                restore_on_quit: false,
                 id: name.into(),
                 name: name.into(),
                 data: Data::Hosts {

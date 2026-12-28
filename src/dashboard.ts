@@ -1,4 +1,5 @@
-import { button, confirmAction, element, readOnly, setIdentity, status, toggleFor } from "./dom";
+import { button, confirmAction, element, input, readOnly, setIdentity, status, toggleFor } from "./dom";
+import { dashboardSearch } from "./search";
 import { orderControls } from "./ordering";
 import type { Row } from "./types";
 import { profileList, type ProfileActions } from "./profiles";
@@ -14,11 +15,13 @@ type Actions = ProfileActions & {
 };
 
 let ordering: "sets" | "profiles" | null = null;
+let query = "";
 let filter: "all" | "active" | "issues" = "all";
 
 export function resetDashboard() {
   ordering = null;
   filter = "all";
+  query = "";
 }
 
 export function renderDashboard(article: HTMLElement, rows: Row[], warnings: string[], actions: Actions) {
@@ -44,23 +47,45 @@ export function renderDashboard(article: HTMLElement, rows: Row[], warnings: str
     stat.append(element("span", name), element("strong", String(count)));
     stats.append(stat);
   }
+  // 상태 갱신과 한글 조합 중에도 검색 입력 요소를 분리하지 않는다.
+  const search = article.querySelector<HTMLInputElement>(".set-search") ??
+    input("세트 이름, 프로필, Hosts 도메인, 일반 변수 키 검색", "");
+  search.type = "search";
+  search.className = "set-search";
+  search.autocomplete = "off";
+  if (search.value !== query) search.value = query;
+  search.oninput = () => {
+    query = search.value;
+    ordering = null;
+    renderDashboard(article, rows, warnings, actions);
+  };
+  search.onkeydown = event => {
+    if (event.key === "Escape" && !event.isComposing && search.value) {
+      event.preventDefault();
+      search.value = "";
+      search.dispatchEvent(new Event("input"));
+    }
+  };
+  const { active: searching, matches, includes } = dashboardSearch(query);
+  const visible = searching ? groups[filter].filter(({ row }) => matches(row)) : groups[filter];
   const list = element("div", "", "set-list");
   const heading = element("div", "", "list-heading");
-  heading.append(element("h2", { all: "모든 세트", active: "켜진 세트", issues: "확인할 항목" }[filter]));
+  const label = { all: "모든 세트", active: "켜진 세트", issues: "확인할 항목" }[filter];
+  heading.append(element("h2", searching ? `${label} · 검색 결과 ${visible.length}개` : label));
   if (filter === "issues") for (const warning of warnings)
     list.append(element("p", warning, "hosts-issue warning"));
   const tools = element("div", "", "list-tools");
   heading.append(tools);
-  if (filter === "all" && rows.length > 1)
+  if (!searching && filter === "all" && rows.length > 1)
     tools.append(button(ordering === "sets" ? "완료" : "순서 변경", () => {
       ordering = ordering === "sets" ? null : "sets";
       renderDashboard(article, rows, warnings, actions);
     }, "reorder"));
   if ((active.length || warnings.length || rows.some(r => r.attention)) && ordering !== "sets")
     tools.append(button("모두 끄기", () =>
-      confirmAction("켜진 세트를 모두 끌까요? Keychain 등록은 유지됩니다.", "모두 끄기",
+      confirmAction((searching ? "검색 결과 밖의 세트도 포함합니다. " : "") + "켜진 세트를 모두 끌까요? Keychain 등록은 유지됩니다.", "모두 끄기",
         () => change({ action: "disable" }, "모두 껐습니다."))));
-  for (const [index, { row, label, tone }] of groups[filter].entries()) {
+  for (const [index, { row, label, tone }] of visible.entries()) {
     const line = element("div", "", "set-line");
     if (ordering === "sets") {
       line.append(...setIdentity(row));
@@ -80,12 +105,14 @@ export function renderDashboard(article: HTMLElement, rows: Row[], warnings: str
   }
   if (!list.children.length) {
     const empty = element("div", "", "empty");
-    empty.append(element("h2", { all: "첫 세트를 만들어 보세요", active: "켜진 세트가 없습니다", issues: "확인할 항목이 없습니다" }[filter]));
-    if (filter === "all")
+    empty.append(element("h2", searching ? "검색과 필터에 맞는 세트가 없습니다" : { all: "첫 세트를 만들어 보세요", active: "켜진 세트가 없습니다", issues: "확인할 항목이 없습니다" }[filter]));
+    if (!searching && filter === "all")
       empty.append(element("p", "오른쪽 위 ‘새 세트’에서 시작하세요."));
     list.append(empty);
   }
-  const profiles = profileList(rows, actions, {
+  const matchingProfiles = searching ? actions.profiles.filter(p => includes(p.name)) : actions.profiles;
+  const profiles = profileList(rows, { ...actions, profiles: matchingProfiles }, {
+    searching,
     ordering: ordering === "profiles",
     toggle() {
       ordering = ordering === "profiles" ? null : "profiles";
@@ -97,7 +124,7 @@ export function renderDashboard(article: HTMLElement, rows: Row[], warnings: str
   cleanup.append(element("summary", "앱 제거 전 확인 사항"));
   const steps = element("ol");
   steps.append(
-    element("li", "모두 끄기를 누르세요. ‘확인 필요’가 남으면 먼저 복원하세요. 앱을 종료해도 Hosts와 환경변수 설정은 유지됩니다."),
+    element("li", "모두 끄기를 누르세요. ‘확인 필요’가 남으면 먼저 복원하세요. 종료 시 끄기를 선택하지 않은 세트는 앱을 종료해도 유지됩니다."),
     element("li", "새 zsh 탭 연동을 해제하세요. 삭제할 비밀키만 각 세트에서 등록 해제하세요. 계속 사용할 항목은 조회 정보를 확인해 두세요."),
   );
   const pending = actions.migrationNotice || actions.linkError ||
@@ -108,5 +135,9 @@ export function renderDashboard(article: HTMLElement, rows: Row[], warnings: str
   cleanup.append(steps);
   if (pending) cleanup.append(element("p", pending + " 폴더 삭제를 보류하세요.", "warning"));
   cleanup.append(element("code", actions.dataFolder));
-  article.replaceChildren(title, stats, profiles, heading, list, cleanup);
+  const head = article.querySelector(".dash-head") ?? element("div", "", "dash-head");
+  const results = article.querySelector(".dash-results") ?? element("div", "", "dash-results");
+  head.replaceChildren(title, stats);
+  results.replaceChildren(...(!searching || matchingProfiles.length ? [profiles] : []), heading, list, cleanup);
+  if (!search.parentElement) article.replaceChildren(head, search, results);
 }

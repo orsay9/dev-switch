@@ -11,6 +11,8 @@ export type Data =
   | { kind: "environment"; variables: Variable[] };
 export type Row = {
   profiles?: string[];
+  aliases?: string[];
+  restoreOnQuit?: boolean;
   id: string;
   name: string;
   kind: Data["kind"];

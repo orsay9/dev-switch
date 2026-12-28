@@ -113,6 +113,8 @@ impl<E: Environment> Session<E> {
                 };
                 rows.push(serde_json::json!({
                     "id":set.id,"name":set.name,"kind":"hosts","data":set.data,
+                    "aliases":set.host_aliases()?.into_keys().collect::<Vec<_>>(),
+                    "restoreOnQuit":set.restore_on_quit,
                     "enabled":enabled,"editLocked":edit_locked,"attention":issue.is_some(),
                     "message":issue.or(self.errors.get(&set.id))
                 }));
@@ -155,6 +157,7 @@ impl<E: Environment> Session<E> {
             };
             rows.push(serde_json::json!({
                 "id":set.id,"name":set.name,"kind":"environment","data":self.view(set)?,
+                "restoreOnQuit":set.restore_on_quit,
                 "enabled":active.is_some(),"attention":!issues.is_empty(),"message":message,
                 "editLocked":active.is_some() || (!set.locked() && journal_error.is_some())
             }));
