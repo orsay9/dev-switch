@@ -2,9 +2,7 @@
 
 DevSwitch는 macOS 메뉴 막대에서 개발 환경을 전환하는 앱입니다. 설정을 **세트**로 저장해 하나씩 켜고 끄거나, 함께 쓰는 세트를 **프로필**로 묶어 한 번에 전환할 수 있습니다.
 
-<img src="docs/images/manager.png" width="63%" alt="v0.2.0 대시보드에서 로컬 개발 프로필의 로컬 API와 테스트 DB가 켜진 모습"> <img src="docs/images/switcher.png" width="35%" alt="메뉴 막대에서 로컬 개발은 적용됨, QA는 일부 적용으로 표시되고 세트 두 개가 켜진 모습">
-
-위 예시에서 **QA**를 누르면 두 프로필이 공유하는 **테스트 DB**는 계속 켜져 있고, **로컬 API**를 **QA API**로 바꿀지 묻습니다. [프로필 만들기와 전환 예시](docs/USAGE.md#프로필과-중요도-색상)에서 직접 설정하는 방법을 확인하세요.
+**v0.2.2 업데이트 전** 연결된 클라이언트를 종료하고 구버전에서 Proxy를 끈 뒤 잔여 VIP와 복원 경고를 확인하세요. 구버전 앱을 완전히 종료하고 설정과 복구 기록을 함께 백업하세요. v0.2.2는 [기존 Proxy를 읽기 전용으로 보존](docs/USAGE.md#기존-proxy와-업데이트)합니다.
 
 ## 기능
 
@@ -13,14 +11,15 @@ DevSwitch는 macOS 메뉴 막대에서 개발 환경을 전환하는 앱입니�
 | **[프로필](docs/USAGE.md#프로필과-중요도-색상)** | 기본 8색이나 RGB·HEX로 중요도를 표시합니다. **끄기**가 표시된 프로필을 다시 누르면 프로필로 켠 세트만 꺼집니다. |
 | **[Hosts](docs/USAGE.md#hosts-전환)** | 도메인이 지정한 IP를 가리키도록 `/etc/hosts`에 매핑을 추가합니다. 끄면 해당 세트의 매핑만 제거합니다. |
 | **[Environment](docs/USAGE.md#일반-환경변수)** | 현재 로그인 세션의 환경변수를 설정해 새로 실행하는 앱에 전달합니다. [새 zsh 탭](docs/USAGE.md#terminal을-재시작하지-않고-새-탭에-반영하기)에도 적용할 수 있습니다. |
-| **[Proxy](docs/USAGE.md#transparent-proxy--ipv4-vip-전환)** | 프로젝트의 접속 주소를 유지하면서 가상 IP(VIP)의 특정 TCP 포트로 들어오는 연결을 다른 IP와 포트로 중계합니다. |
-| **[Keychain](docs/USAGE.md#비밀키-등록과-해제)** | macOS 키체인에 비밀번호와 토큰을 등록합니다. v0.2.1부터 교체와 등록 해제 시 Mac에서 본인 인증을 요청합니다. 필요한 앱이 키체인에서 직접 읽습니다. |
+| **[Keychain](docs/USAGE.md#비밀키-등록과-해제)** | 키 이름을 Label과 Service로 사용합니다. 계정을 비우면 Account도 키 이름입니다. 기존 등록은 유지하고 원하는 항목만 새 주소에 따로 등록합니다. |
+
+[프로필 전환 예시](docs/USAGE.md#프로필과-중요도-색상) · [설정 폴더 이전과 복구](docs/USAGE.md#데이터-저장과-삭제) · [v0.2.2 개발 및 검증 범위](docs/releases/v0.2.2.md)
 
 ## 설치와 실행
 
 [최신 릴리스](https://github.com/orsay9/dev-switch/releases/latest)에서 Apple Silicon용 DMG를 받아 DevSwitch를 응용 프로그램 폴더로 드래그하세요. Apple 공증을 받지 않아 [보안 경고](https://support.apple.com/ko-kr/102445)가 표시될 수 있습니다.
 
-처음 실행하면 대시보드에서 **＋ 새 세트**로 설정을 저장하세요. 함께 전환할 세트가 있으면 **＋ 새 프로필**로 묶으세요. 프로필이 저장된 설정을 열려면 **v0.2.0 이상**이 필요합니다.
+처음 실행하면 대시보드에서 **＋ 새 세트**로 설정을 저장하세요. 함께 전환할 세트가 있으면 **＋ 새 프로필**로 묶으세요. 기존 zsh 연동이 있으면 기존 위치에서 연동을 해제하고 앱을 다시 시작해 이전을 마치세요. 새 주소를 저장한 설정은 구버전에서 열지 마세요.
 
 **직접 빌드**하려면 Xcode Command Line Tools, Rust stable과 Cargo, Node.js 22.12 이상과 npm을 설치한 뒤 저장소 루트에서 실행하세요.
 
@@ -39,8 +38,8 @@ ditto src-tauri/target/release/bundle/macos/DevSwitch.app /Applications/DevSwitc
 
 ## 사용 전 확인
 
-- Hosts와 Proxy는 Mac 전체에 적용되며 관리자 인증이 필요합니다. Proxy를 켜면 VIP 전체가 로컬 주소가 되므로 전용 IPv4 주소만 사용하세요.
+- Hosts는 Mac 전체에 적용되며 관리자 인증이 필요합니다. 소유권을 모르는 VIP를 강제로 삭제하지 마세요.
 - 일반 환경변수는 평문으로 저장되며 명령 인자에도 노출될 수 있습니다. Keychain에 보관한 값은 환경변수로 자동 전달되지 않습니다.
-- **종료**하면 Proxy만 꺼집니다. Hosts와 환경변수도 복원하려면 종료 전에 **모두 끄기**를 누르세요.
+- **종료** 후에도 Hosts와 환경변수는 유지됩니다. 복원하려면 **모두 끄기**를 누르세요. Keychain 등록과 zsh 연동은 별도로 해제합니다.
 
 [사용 가이드](docs/USAGE.md) · [아키텍처](docs/ARCHITECTURE.md) · [개발 및 검증](docs/DEVELOPMENT.md)

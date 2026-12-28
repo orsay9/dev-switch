@@ -31,15 +31,21 @@ open src-tauri/target/debug/bundle/macos/DevSwitch.app
 
 ## 기본 검사
 
+v0.2.2는 [릴리스 검증 기록](releases/v0.2.2.md)을 기준으로 한다. 아래 검사는 임시 홈·파일, 모의 환경·Keychain·인증, 로컬 소켓만 사용한다. umask는 별도 프로세스에서 바꿔 실행한다.
+
 ```sh
+npm ci
+npm run test:clean
 npm run build
 (
   cd src-tauri &&
   cargo fmt --check &&
-  cargo test --locked -- --test-threads=1 &&
+  (umask 0022 && cargo test --locked -- --test-threads=1) &&
+  (umask 0002 && cargo test --locked -- --test-threads=1) &&
   cargo clippy --locked --all-targets --all-features -- -D warnings &&
   cargo clippy --locked -- -D warnings
 )
+git diff --check
 ```
 
 일반 테스트는 실제 로그인 세션에 쓰는 두 검사를 제외한다. [Keychain 쿼리 검사](../src-tauri/tests/keychain_queries.m)는 네이티브 입력창, LocalAuthentication과 키체인 호출을 모의 구현으로 대체한다. 등록·조회 시 인증 생략, 교체·해제 시 요청별 인증, 취소·실패·사용 불가와 대상 변경 시 쓰기 차단을 검사한다.
@@ -52,7 +58,11 @@ npm run build
 )
 ```
 
-[충돌 전환 테스트](../src-tauri/src/session/tests/replacement.rs)는 임시 설정과 모의 환경에서 다중 충돌, 외부 편집, 인증 취소, 부분 해제, 포트 점유, 실패 복원과 재시작을 검사한다.
+[충돌 전환 테스트](../src-tauri/src/session/tests/replacement.rs)는 임시 설정과 모의 환경에서 다중 충돌, 외부 편집, 인증 취소, 부분 해제, 실패 복원과 재시작을 검사한다. 구형 Proxy만 참조하는 전환 중단 경고와 VIP 복구 기록이 독립적으로 유지되는지도 확인한다.
+
+[세션 이전 검사](../src-tauri/src/session/migration.rs)는 가짜 Application Support에 두 버전의 설정·잠금·복구 기록을 넣고 폴더 교환 전후 중단, 재시작, 외부 편집과 zsh 해제 순서를 검사한다. [zsh 검사](../src-tauri/src/session/zsh/install.rs)는 설치 도중 두 지점과 해제 도중 네 지점에서 중단 후 모두 끄기와 재시도를 검증한다. [세션 검사](../src-tauri/src/session/tests.rs)는 Hosts와 환경변수 전환을 100회 반복한다. [Hosts 검사](../src-tauri/src/hosts/tests.rs)는 무응답 후 프로세스 생존·종료, 늦은 교체, 외부 편집과 권한·백업 검증 실패를 다룬다.
+
+[Keychain 전환 검사](../src-tauri/src/session/tests/keychain.rs)와 네이티브 모의 검사에서 기존·신규 주소 공존, 짧은 계정, 전환 취소, 참조 선저장, 같은 주소의 외부 항목, 등록 경쟁과 재시도를 확인한다. 모의 소비자는 단일 표본에서 Service, Service와 Account, Label로 각각 동일한 항목을 찾는다.
 
 [프로필 테스트](../src-tauri/src/session/tests/profiles.rs)는 v1 설정과 공유 참조, 수동 전환, 외부 변경과 실패 시 복원을 검사한다. 격리 UI에서 두 창의 색상·순서·적용 개수를 비교한다. 인증을 지연해 토글의 즉시 반응과 버튼 위치, 프로필 진행 표시와 다른 창의 대기 요청을 확인하고, 인증 취소와 프로필 전환을 검증한다.
 
@@ -71,7 +81,7 @@ APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app --features smoke -
 ./src-tauri/target/release/bundle/macos/DevSwitchSmoke.app/Contents/MacOS/devswitch
 ```
 
-로그인한 macOS 데스크톱에서 실행한다. [smoke 테스트](../src-tauri/src/smoke.rs)는 임시 홈과 모의 저장소를 사용하고 앱 자체에 합성 클릭을 보낸다. 창 전환, 네 종류의 세트 관리, 순서 저장, 종료와 재시작 후 복원을 검사한다. 모의 일반 변수로 이름·값에 따른 차단 없이 저장하고 두 창의 기본 응답에 값이 없는지 검사한다. 관리 창에서만 개별 열람·수정이 가능하고 활성 상태에서는 값의 수정이 제한되는지 확인한다. 모의 Keychain을 등록됨·항목 없음·조회 불가로 바꾸고 창을 다시 열어 미저장 이름과 추가·삭제한 행, 작업 버튼, 저장·취소를 검사한다. 모의 인증을 대기시킨 동안 두 창에서 16회씩 조회하고 로컬 TCP 중계로 4회 왕복한다. 2초의 읽기 제한과 전체 응답 4초를 기준으로 종료 요청 거부, 인증 취소 후 대기 중인 변경 완료도 확인한다. 실제 관리자 인증이나 IDE에서의 전달을 검증하지는 않는다.
+로그인한 macOS 데스크톱에서 실행한다. [smoke 테스트](../src-tauri/src/smoke.rs)는 임시 홈과 모의 저장소를 사용하고 앱 자체에 합성 클릭을 보낸다. 창 전환, Hosts·일반 변수·Keychain 관리, 순서 저장, 종료와 재시작 후 복원을 검사한다. 구형 Proxy와 혼합 프로필, 기존 Keychain 참조가 있는 설정으로 재시작해 두 창의 직접 요청 거부와 참조 제거 후 전환 버튼 활성화를 확인한다. 제거 후 실제 ON/OFF는 Rust의 세션 이전 검사에서 검증한다. 미해결 VIP로 종료가 거부되면 포커스 변경 없이 두 창의 개수와 트레이 경고를 대조한다. 모의 일반 변수로 이름·값에 따른 차단 없이 저장하고 두 창의 기본 응답에 값이 없는지 검사한다. 관리 창에서만 개별 열람·수정이 가능하고 활성 상태에서는 값의 수정이 제한되는지 확인한다. 모의 Keychain을 등록됨·항목 없음·조회 불가로 바꾸고 창을 다시 열어 미저장 이름과 추가·삭제한 행, 작업 버튼, 저장·취소를 검사한다. 모의 인증을 대기시킨 동안 두 창에서 16회씩 조회한다. 전체 응답 4초를 기준으로 종료 요청 거부, 인증 취소 후 대기 중인 변경 완료도 확인한다. 실제 관리자 인증이나 IDE에서의 전달을 검증하지는 않는다.
 
 전환 창은 클릭 전 아이콘 위치를 기준으로 검사한다. 창이 열렸을 때 AppKit의 활성 Space와 실제 노출 상태를 확인하고, 닫혔을 때 부모 패널이 분리됐는지 검사한다. 기본 smoke 검사는 다른 앱을 전체 화면으로 만들지 않는다. 별도 전체 화면 검사에서는 관리 창을 열어 둔 경우와 닫은 경우를 모두 확인한다. 다른 앱을 전체 화면으로 전환한 뒤 메뉴 막대 아이콘을 눌러 원래 화면이 유지되고 같은 모니터의 아이콘 아래에 전환 창이 보이는지 확인한다. 다시 클릭하거나 Escape로 닫은 뒤 일반 데스크톱에서도 반복한다.
 
@@ -87,7 +97,7 @@ APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app --features smoke -
 
 격리 UI 검사 후에는 일반 앱을 다시 빌드한다. 개인용은 `npm run build:mac`, 배포용 DMG까지 필요하면 `npm run package:mac`을 사용한다. 둘 다 Cargo 잠금 파일을 유지하고 ad-hoc 서명한 앱을 `codesign --verify --deep --strict`로 검사한다. 설치한 앱을 자동으로 교체하지 않는다. [설치 안내](../README.md#설치와-실행)를 참고한다.
 
-설치 없이 일반 앱을 실행하려면 `open src-tauri/target/release/bundle/macos/DevSwitch.app`을 사용한다. 기존 앱을 교체할 때는 `ditto`가 이전 파일과 새 파일을 섞지 않도록 기존 앱 번들을 먼저 다른 폴더로 옮긴다. 종료로 중단된 Proxy는 새 앱에서 다시 켠다.
+구버전에서 연결된 클라이언트를 종료하고 Proxy를 끈 뒤 VIP 잔여 여부를 확인한다. 구버전 앱을 종료하고 설정과 복구 기록을 함께 보관한다. `ditto`가 이전 파일과 새 파일을 섞지 않도록 기존 앱 번들을 먼저 다른 폴더로 옮긴다. 설치 없이 일반 앱을 실행할 때도 같은 준비가 필요하다. `open src-tauri/target/release/bundle/macos/DevSwitch.app`으로 실행하면 실제 설정을 사용한다.
 
 Apple Silicon에서 배포할 DMG와 체크섬을 준비한다. 다운로드한 폴더에서 바로 검증할 수 있도록 최종 파일명으로 체크섬을 생성한다.
 
@@ -111,15 +121,22 @@ DMG를 읽기 전용으로 열어 일반 앱과 응용 프로그램 바로가기
 
 GitHub Release에는 위에서 출력한 폴더의 **DMG와 `.dmg.sha256` 두 파일**을 첨부한다. 본문에는 두 파일의 링크, 실제 파일명을 넣은 `shasum -a 256 -c` 명령과 서명·공증 상태를 적는다. 게시 후 두 파일을 같은 폴더에 다시 내려받아 안내한 명령으로 `OK`를 확인한다. 별도 앱 ZIP은 올리지 않는다.
 
-ad-hoc 서명 검증은 [Gatekeeper](https://support.apple.com/guide/security/gatekeeper-and-runtime-protection-sec5599b66df/web)가 다운로드한 앱의 개발자를 확인하는 절차와 별개다. 다른 Mac에도 배포하면서 미확인 개발자 경고를 줄이려면 [Developer ID Application 서명과 Apple 공증](https://v2.tauri.app/distribute/sign/macos/)을 준비하고 ad-hoc 서명을 지정하는 위 명령을 변경해야 한다. 첫 실행 확인이나 Hosts·Proxy 관리자 인증은 여전히 나타날 수 있다.
+ad-hoc 서명 검증은 [Gatekeeper](https://support.apple.com/guide/security/gatekeeper-and-runtime-protection-sec5599b66df/web)가 다운로드한 앱의 개발자를 확인하는 절차와 별개다. 다른 Mac에도 배포하면서 미확인 개발자 경고를 줄이려면 [Developer ID Application 서명과 Apple 공증](https://v2.tauri.app/distribute/sign/macos/)을 준비하고 ad-hoc 서명을 지정하는 위 명령을 변경해야 한다. 첫 실행 확인이나 Hosts 관리자 인증은 여전히 나타날 수 있다.
 
 ## 실제 Mac 연동 검사
 
-아래 검사는 일반 테스트와 달리 시스템 상태를 바꾼다. 먼저 대상과 원복 조건을 확인한다.
+아래 검사는 시스템 상태를 바꾼다. 별도 허가 후 격리된 테스트 계정에서 대상·변경 전 상태·원복 절차를 기록하고 진행한다. 사용자 설정이나 실제 토큰을 쓰지 않는다.
 
 ### Keychain 본인 인증
 
 검사용 새 세트와 일회용 값만 사용한다. 미등록 상태에서 등록하고 조회 정보를 확인한다. 교체와 등록 해제 시 각각 macOS 인증창에서 본인 인증을 완료한다. 교체 후 Account가 유지되고 등록 해제 후 키체인 항목이 사라지는지 확인한다. 중단했다면 검사용 항목만 등록 해제하고 검사용 세트를 지운다. 실제 비밀값이나 Mac 로그인 암호를 테스트 코드와 로그에 남기지 않는다.
+
+### 구버전 Keychain과 외부 앱
+
+1. v0.2.1에서 만든 일회용 Generic Password를 준비하고 기존 Service·Account와 서명을 확인한다. 새 앱의 `CFBundleIdentifier`가 `io.github.orsay9.devswitch`, 표시 이름이 `DevSwitch`인지 확인한다. 기존 등록 상태와 주소가 유지돼야 한다. 번들 ID와 서명이 바뀌면 macOS의 접근 승인 여부를 다시 확인한다.
+2. 별도 표본에서 키 이름 `test`와 기본 계정, 별도 계정 `dev-user`를 각각 확인한다. **새 형식으로 등록…**에서 취소와 인증 실패 후 기존 주소가 유지되는지 검사한다. 실제 전환 후에는 두 주소 모두 확인한다. 기존 주소의 해제는 연동 확인 후 별도로 인증한다.
+3. Spring 등 실제 소비자의 로그인 사용자·실행 파일·키체인 검색 범위·항목 클래스·Service·Account·Label 조건을 대조한다. 우선 메타데이터만 조회해 후보 수를 확인한다. `errSecItemNotFound`는 해당 범위에서 일치 항목이 없다는 뜻이다. 키체인 접근에서 보이더라도 검색 범위와 필터가 다를 수 있다. 인증 실패·취소·상호작용 불가 등은 별도로 기록한다. [Apple의 macOS Keychain 구현 설명](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)을 참고한다.
+4. 읽기 권한은 일회용 표본에서만 한 번 승인하고 소비자 내부에서 성공 여부만 확인한다. 값·해시·원시 응답·JVM 인자·환경변수는 출력하지 않는다. 자동 허용이나 ACL 완화를 설정하지 않는다. 같은 Service에 여러 Account가 있으면 Service만으로 하나를 고르지 않는다. 테스트 후 직접 만든 항목만 제거한다.
 
 ### 로그인 세션과 새 zsh 탭
 
@@ -130,21 +147,13 @@ npm run tauri -- build --debug --bundles app
 (cd src-tauri && cargo test --locked session::tests::mac_ -- --ignored --test-threads=1)
 ```
 
-### 회사 서버 없이 실제 전환 확인
+### Hosts와 업그레이드
 
-관리자 인증이 필요하다. 아래 검증 도구가 사용할 주소를 다른 통신에서 사용 중이라면 실행하지 않는다.
+별도 검증 환경에서 Hosts의 원본 지문·소유자·권한·ACL·기존 백업 유무를 확인한다. 인증 취소, 응답 유실과 늦은 교체 후 종료 여부를 대조한다. 검증이 끝날 때까지 복구 기록을 지우지 않는다. 수동 행과 원래 개행이 보존되는지 확인한다. 시스템 파일 전체를 백업으로 덮어쓰지 않는다.
 
-```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --bin devswitch -- --verify-vip
-```
+구버전 zsh 연동이 남은 상태에서 기존 경로 선택, 사용자 동의 후 해제, 재시작 후 폴더 이전, 선택적 재연동 순서를 확인한다. 최종적으로 모두 끄기, zsh 해제, 테스트 키 해제 후 원상 복구를 대조한다. 앱 제거 안내의 실제 폴더를 확인한다.
 
-디버그 전용 [검증 도구](../src-tauri/src/proxy/verify.rs)는 문서용 `192.0.2.123`이 이미 로컬에 있으면 중단한다. 실제 앱과 같은 코드로 lo0에 /32를 추가하며 해당 IP 전체에 잠시 영향을 준다. 원본과 대상 포트는 자동 선택하고 별도 서버나 앱 설정이 필요 없다.
-
-정상 결과는 `ON: … ping/pong OK`와 `OFF: 임시 주소 없음 · 원래 경로 일치`가 두 번씩 나오는 것이다. OFF에서는 외부 접속을 시도하지 않는다. 복원 오류가 나면 아래 명령으로 잔여 주소를 확인하고 소유가 불분명한 주소를 삭제하지 않는다.
-
-```sh
-/sbin/ifconfig lo0 inet | grep -F 'inet 192.0.2.123 '
-```
+Proxy는 정식 지원이 중단됐다. 일반·디버그·smoke 앱에서 VIP를 등록하거나 TCP를 중계하는 검사를 실행하지 않는다. 미확인 주소는 강제로 삭제하지 않는다.
 
 ## 문제를 보고할 때
 
