@@ -7,7 +7,7 @@ type Operation = "add" | "replace" | "remove" | "migrate" | "retire";
 
 function lookup(v: Secret, perform: Perform) {
   const details = element("details");
-  details.append(element("summary", (v.legacy ? "기존 형식" : "새 형식") + " · 조회 정보"));
+  details.append(element("summary", v.legacy ? "기존 형식 · 조회 정보" : v.previous ? "새 형식 · 조회 정보" : "조회 정보"));
   for (const [label, value] of [["이름 (Label)", v.label], ["Service", v.service], ["Account", v.account]]) {
     if (!label || !value) continue;
     const field = input(label, value);
@@ -46,14 +46,6 @@ export function addSecret(
 ) {
   const pair = element("div", "", "pair secret");
   const key = input("비밀키 이름", initial?.key ?? "");
-  const account = input("계정(선택)", id ? initial?.customAccount ?? "" : "");
-  account.className = "account";
-  account.autocomplete = "off";
-  const hint = element("small", "", "account-hint");
-  const preview = () => {
-    hint.textContent = `계정을 입력하지 않으면 키 이름을 사용합니다. 저장할 Account는 ‘${account.value || key.value || "키 이름"}’입니다. 비밀번호는 입력하지 마세요.`;
-  };
-  account.oninput = key.oninput = preview;
   list.append(pair);
   let last: Secret | undefined;
   function update(v?: Secret) {
@@ -62,10 +54,7 @@ export function addSecret(
     pair.replaceChildren();
     const state = v?.state;
     key.readOnly = !!state && state !== "empty";
-    account.readOnly = key.readOnly && !v?.legacy;
-    preview();
-    pair.append(key, account, element("small", state ? states[state] : "저장 후 등록"));
-    if (!account.readOnly) pair.append(hint);
+    pair.append(key, element("small", state ? states[state] : "저장 후 등록"));
     function operate(op: Operation) {
       if (!id || !v) return;
       if (draft.dirty) {
@@ -77,7 +66,11 @@ export function addSecret(
         op === "migrate" ? "새 형식으로 등록했습니다. 기존 항목도 유지됩니다." : "Keychain에 저장했습니다.");
       if (op === "migrate") {
         const old = v.previous ?? v;
-        confirmAction(`기존 주소 ‘${old.service}’ / ‘${old.account}’은 유지됩니다. 새 Service ‘${v.key}’, Account ‘${v.customAccount || v.key}’에 비밀값을 다시 입력하고 본인 인증을 진행합니다. 기존 앱은 조회 주소를 바꿔야 새 항목을 읽습니다.`, "새 형식으로 등록", run);
+        if (!v.migrationAccount) {
+          output.textContent = "새 조회 주소를 확인할 수 없습니다. 다시 시도하세요.";
+          return;
+        }
+        confirmAction(`기존 주소 ‘${old.service}’ / ‘${old.account}’은 유지됩니다. 새 Service ‘${v.key}’, Account ‘${v.migrationAccount}’에 비밀값을 다시 입력하고 본인 인증을 진행합니다. 연동 앱의 조회 주소도 갱신하세요.`, "새 형식으로 등록", run);
       } else if (op === "retire") {
         confirmAction("연동 앱에서 새 주소로 조회되는 것을 확인했나요? 기존 주소를 사용하는 앱은 더 이상 이전 항목을 읽을 수 없습니다.", "기존 등록 해제", run);
       } else void run();

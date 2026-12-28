@@ -282,10 +282,14 @@ impl Set {
             let (key, value) = match variable {
                 Variable::Plain { key, value } => (key, value.as_str()),
                 Variable::Keychain(s) if !s.secret_ref.is_empty() => {
-                    if !valid_metadata(&s.key)
-                        || s.account.as_deref().is_some_and(|a| !valid_metadata(a))
-                    {
-                        return Err("비밀키 이름과 계정에 공백만 입력하거나 제어 문자를 사용할 수 없습니다.".into());
+                    if !valid_metadata(&s.key) {
+                        return Err(
+                            "비밀키 이름에 공백만 입력하거나 제어 문자를 사용할 수 없습니다."
+                                .into(),
+                        );
+                    }
+                    if s.account.as_deref().is_some_and(|a| !valid_metadata(a)) {
+                        return Err("저장된 Keychain 계정 정보를 확인하세요.".into());
                     }
                     (&s.key, "")
                 }

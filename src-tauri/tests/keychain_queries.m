@@ -97,7 +97,12 @@ static OSStatus mutate(CFDictionaryRef raw, CFDictionaryRef changes) {
 }
 static int prompt(int op, NSString *text, NSData **value) {
     assert(NSThread.isMainThread);
-    assert([text containsString:expected] && [text containsString:@"test"]);
+    if (op == 3 || op == 5) {
+        assert([text containsString:expected] && [text containsString:@"test"]);
+        assert([text containsString:@"Set A"] && [text containsString:@"등록을 해제"]);
+    } else {
+        assert([text isEqual:@"Keychain에 저장할 비밀값을 입력하세요."]);
+    }
     lastPrompt = op;
     if (op != 3) *value = testValue;
     return promptResult;
@@ -138,7 +143,12 @@ static int transition(BOOL remove) {
 static void testQueries(void) {
     expected = @"test";
     assert(!validField(@"  ") && !validField(@"a\nb") && validField(@"한글.X-y"));
-    assert([confirmation(4,@"로컬 개발",address(@"test",@"x",NO),address(@"test",@"old",YES)) containsString:@"Account  x"]);
+    for (NSNumber *op in @[@1, @2, @4]) {
+        NSString *text = confirmation(op.intValue, @"로컬 개발", address(@"test",@"DevSwitch",NO), address(@"test",@"old",YES));
+        assert([text isEqual:@"Keychain에 저장할 비밀값을 입력하세요."]);
+    }
+    NSString *retire = confirmation(5,@"로컬 개발",address(@"test",@"old",YES),address(@"test",@"x",NO));
+    assert([retire containsString:@"Account  old"] && [retire containsString:@"Account  x"]);
     race = YES;
     assert(run(1) == -7 && !saved);
     race = NO;
@@ -252,6 +262,18 @@ static void testQueries(void) {
     saved = created;
     assert(transition(YES)==0 && !retained && saved==created);
     assert(evaluations==before+6);
+
+    // A fresh registration from v0.2.4 uses the app account.
+    saved = nil;
+    former = nil;
+    expected = @"DevSwitch";
+    before = evaluations;
+    promptResult = -2;
+    assert(run(1) == -2 && !saved);
+    promptResult = 0;
+    assert(run(1) == 1 && run(0) == 1 && evaluations == before);
+    assert(([consumer(@{K(kSecAttrService):@"test", K(kSecAttrAccount):@"DevSwitch"}) isEqual:@[saved]]));
+    assert(run(2) == 1 && run(3) == 0 && !saved && evaluations == before + 2);
 }
 
 int main(void) {

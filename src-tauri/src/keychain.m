@@ -77,10 +77,9 @@ static NSString *descriptionFor(NSDictionary *item) {
         item[K(kSecAttrLabel)], item[K(kSecAttrService)], item[K(kSecAttrAccount)]];
 }
 static NSString *confirmation(int op, NSString *name, NSDictionary *item, NSDictionary *other) {
+    if (op != 3 && op != 5) return @"Keychain에 저장할 비밀값을 입력하세요.";
     NSString *action = op == 5 ? @"기존 형식의 등록을 해제합니다. 이전 주소를 쓰는 앱은 더 이상 읽을 수 없습니다."
-        : op == 4 ? @"새 주소에 비밀값을 다시 입력하세요. 본인 인증 후 등록하며 기존 연동은 유지됩니다."
-        : op == 3 ? @"본인 인증 후 등록을 해제합니다. 삭제한 값은 복구할 수 없습니다."
-        : op == 2 ? @"본인 인증 후 교체할 새 비밀값을 입력하세요." : @"Keychain에 저장할 비밀값을 입력하세요.";
+        : @"본인 인증 후 등록을 해제합니다. 삭제한 값은 복구할 수 없습니다.";
     return [NSString stringWithFormat:@"세트  %@\n%@\n%@%@",name,descriptionFor(item),action,
         other ? [@"\n\n유지할 항목\n" stringByAppendingString:descriptionFor(other)] : @""];
 }

@@ -68,10 +68,11 @@ pub(super) fn resolve_plain(source: Option<&Set>, draft: &mut Set) -> Result<()>
     Ok(())
 }
 
+const REGISTRATION_ACCOUNT: &str = "DevSwitch";
 const LEGACY: &str = "app.devswitch.demo.secret.v1";
 const UNVERIFIED: &str = "등록 후 Keychain을 확인하지 못했습니다. 참조를 유지했습니다. 접근 권한과 등록 상태를 확인하세요.";
 const COLLISION: &str =
-    "같은 Service와 Account를 사용하는 항목이 있습니다. 다른 계정을 지정하세요.";
+    "같은 주소의 Keychain 항목이 있습니다. 새로 등록하려면 다른 키 이름을 사용하세요.";
 struct Address {
     key: String,
     account: String,
@@ -88,6 +89,7 @@ impl Address {
             account: if legacy {
                 digest.clone()
             } else {
+                // v0.2.2~3의 named 항목은 account 생략 시 키 이름이 실제 주소다.
                 s.account.clone().unwrap_or_else(|| s.key.clone())
             },
             marker: if legacy {
@@ -305,7 +307,8 @@ impl Vault {
     }
 
     fn view(&self, id: &str, s: &Secret) -> Result<serde_json::Value> {
-        let mut v = serde_json::json!({"source":"keychain","key":s.key,"customAccount":s.account,"state":"empty","account":null});
+        let mut v =
+            serde_json::json!({"source":"keychain","key":s.key,"state":"empty","account":null});
         if s.secret_ref != EMPTY {
             let address = Address::new(id, s)?;
             v["state"] = match self.status(&address) {
@@ -317,6 +320,14 @@ impl Vault {
             v["legacy"] = address.legacy.into();
             v["label"] = address.label().into();
             v["service"] = address.service().into();
+            if address.legacy || s.previous_ref.is_some() {
+                // 중단 후 재시도는 이미 저장한 새 주소를 그대로 사용한다.
+                v["migrationAccount"] = if address.legacy {
+                    REGISTRATION_ACCOUNT.into()
+                } else {
+                    address.account.clone().into()
+                };
+            }
             v["account"] = address.account.into();
             if let Some(old) = s.previous() {
                 v["previous"] = self.view(id, &old)?;
@@ -351,7 +362,7 @@ pub(super) fn validate(set: &Set) -> Result<()> {
     Ok(())
 }
 
-// IPC는 이름과 선택 계정만 지정한다. 저장된 주소와 소유 참조는 Rust가 복원한다.
+// IPC는 키 이름만 지정한다. 저장된 주소와 소유 참조는 Rust가 복원한다.
 pub(super) fn prepare(old: Option<&Set>, draft: &mut Option<Set>) -> Result<()> {
     let mut refs: BTreeMap<_, _> = old
         .into_iter()
@@ -365,21 +376,17 @@ pub(super) fn prepare(old: Option<&Set>, draft: &mut Option<Set>) -> Result<()> 
     {
         for v in variables {
             if let Variable::Keychain(s) = v {
-                if !s.secret_ref.is_empty() || s.format.is_some() || s.previous_ref.is_some() {
-                    return Err("외부 Keychain 참조를 지정할 수 없습니다.".into());
+                if !s.secret_ref.is_empty()
+                    || s.format.is_some()
+                    || s.previous_ref.is_some()
+                    || s.account.is_some()
+                {
+                    return Err("계정과 Keychain 참조는 직접 지정할 수 없습니다.".into());
                 }
-                s.secret_ref = EMPTY.into();
                 if let Some(saved) = refs.remove(s.key.as_str()) {
-                    if saved.secret_ref != EMPTY {
-                        if !saved.legacy() && s.account != saved.account {
-                            return Err("계정을 변경하려면 먼저 등록을 해제하세요.".into());
-                        }
-                        let account = s.account.take();
-                        *s = saved.clone();
-                        if saved.legacy() {
-                            s.account = account;
-                        }
-                    }
+                    *s = saved.clone();
+                } else {
+                    s.secret_ref = EMPTY.into();
                 }
             }
         }
@@ -460,6 +467,7 @@ impl<E: Environment> Session<E> {
             }
             current.secret_ref = Uuid::new_v4().to_string();
             current.format = Some(SecretFormat::Named);
+            current.account = Some(REGISTRATION_ACCOUNT.into());
         }
         let active = Address::new(id, &current)?;
         let old = current
