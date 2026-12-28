@@ -184,14 +184,17 @@ Rust는 현재 로그인 세션, 확인된 적용 기록, launchctl 관찰값을
 
 ### Keychain
 
-[Rust 세션](../src-tauri/src/session/secrets.rs)은 저장된 세트 ID와 비밀키 이름으로 대상을 결정한다. IPC에서 소유 참조와 검색식을 받지 않는다. `secretRef`는 임의 UUID v4다. 세트 이름과 표시 순서는 주소에 관여하지 않는다.
+[Rust 세션](../src-tauri/src/session/secrets.rs)은 저장된 세트 ID와 비밀키 이름으로 대상을 결정한다. IPC에서 계정, 소유 참조와 검색식을 받지 않는다. `secretRef`는 임의 UUID v4다. 세트 이름과 표시 순서는 주소에 관여하지 않는다.
 
 | 구분 | Label | Service | Account | 소유 표식 |
 | --- | --- | --- | --- | --- |
 | 기존 등록, `format` 없음 | DevSwitch · test | `app.devswitch.demo.secret.v1` | UUID·세트 ID 길이와 값·키 이름의 SHA-256 | `DevSwitch:v1:test` |
-| `format: named` | test | test | 생략하면 test, 지정하면 입력한 계정 | `DevSwitch:v2:`와 위 방식의 새 참조 지문 |
+| v0.2.2·v0.2.3 `format: named` | test | test | `account` 생략 시 test, 그 외에는 저장된 계정 | `DevSwitch:v2:`와 위 방식의 참조 지문 |
+| v0.2.4 신규 `format: named` | test | test | `DevSwitch` | `DevSwitch:v2:`와 위 방식의 새 참조 지문 |
 
-신규 등록과 형식 전환은 먼저 참조를 설정에 저장하고 다시 확인한다. 전환 시에는 옛 참조를 `previousRef`에 남긴다. 사용자가 보안창에 값을 다시 입력하고 인증한다. 추가 직후 검증이 불확실하면 두 참조를 유지한다. 중단 후에는 같은 주소를 재조회하며, 기존 항목은 사용자가 새 연동을 확인한 후 별도로 인증해 해제한다. 새 항목을 해제하면 기존 참조로 돌아간다.
+`account`의 읽기 기본값을 변경하면 예전 키를 찾을 수 없게 된다. 새로 등록하거나 기존 형식에서 전환을 시작할 때만 Rust가 `account`에 `DevSwitch`를 명시적으로 저장한다. 등록된 세트를 편집할 때는 키 이름으로 저장된 주소와 참조를 복원한다. 이미 등록을 시도한 키의 재시도는 저장된 주소를 사용한다. 기존 세트와 외부 앱의 항목이 같은 주소를 점유하면 추가를 거부한다.
+
+신규 등록과 형식 전환은 먼저 참조를 설정에 저장하고 다시 확인한다. 보안 입력창에는 한 문장만 표시한다. 전환 전 관리 창에서 기존 주소와 새 주소를 확인하고, 등록 해제 시 네이티브 확인창에서 삭제 대상을 확인한다. 전환 시에는 옛 참조를 `previousRef`에 남긴다. 사용자가 보안창에 값을 다시 입력하고 인증한다. 추가 직후 검증이 불확실하면 두 참조를 유지한다. 중단 후에는 같은 주소를 재조회하며, 기존 항목은 사용자가 새 연동을 확인한 후 별도로 인증해 해제한다. 새 항목을 해제하면 기존 참조로 돌아간다.
 
 [macOS 어댑터](../src-tauri/src/keychain.m)는 AppKit 보안 입력란에서 Security 프레임워크로 직접 전달한다. 비밀값은 WebView·Rust·셸을 거치지 않는다. Generic Password에서 Service와 Account로 전체 후보를 찾고 단일 항목의 Label·소유 표식을 확인한다. 후보가 여럿이거나 기존 항목과 충돌하면 중단한다. 등록 경쟁이 발생해도 추가 실패를 교체로 전환하지 않는다.
 

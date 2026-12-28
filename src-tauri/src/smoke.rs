@@ -143,6 +143,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 click(&editor, "nav .keychain .pick");
                 wait(&editor,"!!document.querySelector('.migrate') && document.querySelector('.secret details input:last-of-type').value.length===64");
                 click(&editor, ".migrate");
+                wait(&editor, "document.querySelector('dialog')?.textContent.includes('DevSwitch') && document.querySelector('dialog').textContent.includes('app.devswitch.demo.secret.v1')");
                 click(&editor, "dialog button");
                 wait(
                     &editor,
@@ -150,7 +151,7 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
                 );
                 click(&editor, ".migrate");
                 click(&editor, "dialog .danger");
-                wait(&editor,"!!document.querySelector('.retire') && document.querySelectorAll('.secret > details').length===2 && document.querySelector('.secret details input:last-of-type').value==='test'");
+                wait(&editor,"!!document.querySelector('.retire') && document.querySelectorAll('.secret > details').length===2 && document.querySelector('.secret details input:last-of-type').value==='DevSwitch' && document.querySelector('.secret details input[aria-label=Service]').value==='test'");
                 click(&editor, ".retire");
                 click(&editor, "dialog .danger");
                 wait(&editor,"!document.querySelector('.retire') && document.querySelectorAll('.secret > details').length===1 && !!document.querySelector('.replace')");
@@ -328,11 +329,12 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             println!("PASS: both windows retain the last Hosts OFF warning until backup recovery and verification");
             click(&editor, "#add");
             eval(&editor, "const kind = document.querySelector('.title select'); kind.value='keychain'; kind.dispatchEvent(new Event('change')); true");
+            wait(&editor, "document.querySelectorAll('.secret > input').length===1 && !document.querySelector('.account,.account-hint')");
             eval(&editor,"document.querySelector('.title input').value='Vault';document.querySelector('.secret input').value='API_TOKEN';true");
             click(&editor, ".primary");
             wait(&editor, "!!document.querySelector('.register')");
             click(&editor, ".register");
-            wait(&editor, "!!document.querySelector('.replace') && !document.querySelector('.testing button') && document.querySelector('details input:last-of-type').value==='API_TOKEN'");
+            wait(&editor, "!!document.querySelector('.replace') && !document.querySelector('.testing button') && document.querySelector('.secret details input[aria-label=Service]').value==='API_TOKEN' && document.querySelector('.secret details input[aria-label=Account]').value==='DevSwitch' && Array.from(document.querySelectorAll('.secret details input')).every(input=>input.readOnly)");
             check_tray(&editor, "모두 꺼짐");
             click(&editor, ".secret > details > summary");
             click(&editor, ".access-guide summary");
@@ -354,14 +356,14 @@ pub fn prepare(app: &tauri::App) -> std::io::Result<PathBuf> {
             wait(&panel, "document.querySelectorAll('.toggle').length===2 && document.querySelector('.summary.keychain .name')?.textContent==='Vault' && document.querySelector('.summary.keychain .state').textContent==='등록됨' && !document.body.innerText.includes('API_TOKEN') && !document.querySelector('.summary button')");
             check_keychain_draft(&home, &editor, &panel);
             click(&editor, ".duplicate");
-            wait(&editor, "document.querySelector('.secret input').value==='API_TOKEN' && !document.querySelector('.secret details,.register,.replace,.unregister,.title .toggle')");
+            wait(&editor, "document.querySelector('.secret input').value==='API_TOKEN' && document.querySelectorAll('.secret > input').length===1 && !document.querySelector('.secret details,.register,.replace,.unregister,.title .toggle')");
             click(&editor, ".cancel-copy");
             click(&editor, ".unregister");
             wait(
                     &editor,
                     "document.querySelector('.secret').innerText.includes('미등록') && !document.querySelector('.open-keychain')",
                 );
-            println!("PASS: Keychain add, replace, no switch and unregister (memory)");
+            println!("PASS: Keychain key-only form, DevSwitch account, read-only lookup, replace, no switch and unregister (memory)");
             wait(
                 &panel,
                 "document.querySelector('.summary.keychain .state')?.textContent==='미등록'",
@@ -882,7 +884,7 @@ fn check_keychain_draft(dir: &std::path::Path, editor: &WebviewWindow, panel: &W
     wait(editor, "!document.hasFocus()");
     std::fs::remove_file(flag).unwrap();
     click(panel, "#manage");
-    wait(editor,"document.hasFocus() && !!document.querySelector('.secret .replace') && document.querySelector('.secret details input:last-of-type').value==='API_TOKEN'");
+    wait(editor,"document.hasFocus() && !!document.querySelector('.secret .replace') && document.querySelector('.secret details input[aria-label=Service]').value==='API_TOKEN' && document.querySelector('.secret details input[aria-label=Account]').value==='DevSwitch'");
     assert_eq!(eval(editor, draft), "true");
     click(editor, "#home");
     wait(editor, "!!document.querySelector('dialog[open]')");
