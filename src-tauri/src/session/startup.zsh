@@ -1,9 +1,9 @@
 # >>> DevSwitch zsh v2 >>>
-if [[ -o interactive && -x "$HOME/Library/Application Support/app.devswitch.demo/session/zsh-bridge" ]]; then
+if [[ -o interactive && -x "$HOME/Library/Application Support/io.github.orsay9.devswitch/session/zsh-bridge" ]]; then
   () {
     emulate -L zsh
     setopt localoptions noxtrace
-    local _ds_bridge="$HOME/Library/Application Support/app.devswitch.demo/session/zsh-bridge"
+    local _ds_bridge="$HOME/Library/Application Support/io.github.orsay9.devswitch/session/zsh-bridge"
     [[ -f $_ds_bridge && ! -L $_ds_bridge && -O $_ds_bridge ]] || return 0
     local _ds_sum
     _ds_sum=$(/usr/bin/openssl dgst -sha256 2>/dev/null < "$_ds_bridge") || return 0

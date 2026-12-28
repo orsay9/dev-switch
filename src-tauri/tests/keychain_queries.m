@@ -4,8 +4,11 @@
 #import <Security/Security.h>
 #import <assert.h>
 
-static NSDictionary *saved;
+static NSDictionary *saved, *retained;
+static NSString *former;
+static BOOL denied, hideCreated;
 static NSString *expected;
+static BOOL legacy, race;
 static NSData *testValue;
 static BOOL duplicate, unavailable, configChanged;
 static int promptResult, lastPrompt, writes, contexts, evaluations, invalidations;
@@ -17,14 +20,14 @@ static void (^externalEdit)(void);
 @implementation MockContext
 - (BOOL)canEvaluatePolicy:(LAPolicy)policy error:(NSError **)error {
     assert(!NSThread.isMainThread && policy == LAPolicyDeviceOwnerAuthentication);
-    assert(lastPrompt == 2 || lastPrompt == 3);
+    assert(lastPrompt >= 2 && lastPrompt <= 5);
     contexts++;
     return !unavailable;
 }
 - (void)evaluatePolicy:(LAPolicy)policy localizedReason:(NSString *)reason
                  reply:(void (^)(BOOL, NSError *))reply {
     assert(policy == LAPolicyDeviceOwnerAuthentication && !unavailable);
-    assert([reason containsString:lastPrompt == 2 ? @"교체" : saved ? @"삭제" : @"등록"]);
+    assert([reason containsString:lastPrompt == 2 ? @"교체" : lastPrompt == 4 ? @"등록" : saved ? @"삭제" : @"등록"]);
     evaluations++;
     // If the worker holds up the main queue this reply can never arrive.
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -38,7 +41,11 @@ static void (^externalEdit)(void);
 static void checkIdentity(NSDictionary *query) {
     assert(!NSThread.isMainThread);
     assert([query[(__bridge id)kSecClass] isEqual:(__bridge id)kSecClassGenericPassword]);
-    assert([query[(__bridge id)kSecAttrService] isEqual:@"app.devswitch.demo.secret.v1"]);
+    if (former && [query[(__bridge id)kSecAttrAccount] isEqual:former]) {
+        assert([query[(__bridge id)kSecAttrService] isEqual:@"app.devswitch.demo.secret.v1"]);
+        return;
+    }
+    assert([query[(__bridge id)kSecAttrService] isEqual:legacy ? @"app.devswitch.demo.secret.v1" : @"test"]);
     assert([query[(__bridge id)kSecAttrAccount] isEqual:expected]);
 }
 static OSStatus lookup(CFDictionaryRef raw, CFTypeRef *out) {
@@ -46,8 +53,10 @@ static OSStatus lookup(CFDictionaryRef raw, CFTypeRef *out) {
     checkIdentity(query);
     assert(!query[(__bridge id)kSecValueData] && !query[(__bridge id)kSecReturnData]);
     assert(query[(__bridge id)kSecReturnAttributes] && query[(__bridge id)kSecReturnRef]);
-    if (!saved) return errSecItemNotFound;
-    NSMutableDictionary *result = saved.mutableCopy;
+    if (denied) return errSecAuthFailed;
+    NSDictionary *item = [query[(__bridge id)kSecAttrAccount] isEqual:former] ? retained : saved;
+    if (!item || (hideCreated && item == saved)) return errSecItemNotFound;
+    NSMutableDictionary *result = item.mutableCopy;
     if (!query[(__bridge id)kSecReturnPersistentRef])
         [result removeObjectForKey:(__bridge id)kSecValuePersistentRef];
     *out = CFBridgingRetain(duplicate ? @[result,result] : @[result]);
@@ -56,6 +65,7 @@ static OSStatus lookup(CFDictionaryRef raw, CFTypeRef *out) {
 static OSStatus add(CFDictionaryRef raw, CFTypeRef *out) {
     NSMutableDictionary *query = [(__bridge NSDictionary *)raw mutableCopy];
     checkIdentity(query);
+    if (race) return errSecDuplicateItem;
     assert(!saved && !out && query[(__bridge id)kSecValueData] == testValue);
     [query removeObjectForKey:(__bridge id)kSecValueData];
     query[(__bridge id)kSecValueRef] = [NSObject new];
@@ -71,6 +81,13 @@ static OSStatus mutate(CFDictionaryRef raw, CFDictionaryRef changes) {
     assert(!authError && !unavailable && !configChanged && !externalEdit);
     assert(evaluations && invalidations == evaluations);
     NSArray *items = query[(__bridge id)kSecMatchItemList];
+    if ([query[(__bridge id)kSecAttrAccount] isEqual:former]) {
+        assert(!changes && items.count == 1 && items.firstObject == retained[(__bridge id)kSecValueRef]);
+        assert([query[(__bridge id)kSecAttrGeneric] isEqual:retained[(__bridge id)kSecAttrGeneric]]);
+        retained = nil;
+        writes++;
+        return errSecSuccess;
+    }
     assert(items.count == 1 && items.firstObject == saved[(__bridge id)kSecValueRef]);
     assert([query[(__bridge id)kSecAttrGeneric] isEqual:saved[(__bridge id)kSecAttrGeneric]]);
     if (!changes) saved = nil;
@@ -78,9 +95,9 @@ static OSStatus mutate(CFDictionaryRef raw, CFDictionaryRef changes) {
     writes++;
     return errSecSuccess;
 }
-static int prompt(int op, NSString *key, NSString *account, NSString *name, NSData **value) {
+static int prompt(int op, NSString *text, NSData **value) {
     assert(NSThread.isMainThread);
-    assert([account isEqual:expected] && [key isEqual:@"API_TOKEN"]);
+    assert([text containsString:expected] && [text containsString:@"test"]);
     lastPrompt = op;
     if (op != 3) *value = testValue;
     return promptResult;
@@ -99,14 +116,43 @@ static bool unchanged(const void *config) {
 }
 static int run(int op) {
     lastPrompt = 0;
-    return ds_keychain(op, expected.UTF8String, "API_TOKEN", "Set A", unchanged, &configChanged);
+    return ds_keychain(op, expected.UTF8String, "test", "Set A", legacy ? "DevSwitch:v1:test" : "DevSwitch:v2:mock", legacy, "", "", unchanged, &configChanged);
 }
 
+// External app fixture. Match public attributes only, without reading ownership metadata.
+static NSArray *consumer(NSDictionary *filter) {
+    NSMutableArray *matches = [NSMutableArray array];
+    for (NSDictionary *item in retained ? @[saved,retained] : @[saved]) {
+        BOOL matchesAll = YES;
+        for (NSString *key in filter) if (![filter[key] isEqual:item[key]]) matchesAll = NO;
+        if (matchesAll) [matches addObject:item];
+    }
+    return matches;
+}
+static int transition(BOOL remove) {
+    return remove ? ds_keychain(5,former.UTF8String,"test","Set A","DevSwitch:v1:test",true,
+                                expected.UTF8String,"DevSwitch:v2:mock",unchanged,&configChanged)
+                  : ds_keychain(4,expected.UTF8String,"test","Set A","DevSwitch:v2:mock",false,
+                                former.UTF8String,"DevSwitch:v1:test",unchanged,&configChanged);
+}
 static void testQueries(void) {
-    expected = [@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    expected = @"test";
+    assert(!validField(@"  ") && !validField(@"a\nb") && validField(@"한글.X-y"));
+    assert([confirmation(4,@"로컬 개발",address(@"test",@"x",NO),address(@"test",@"old",YES)) containsString:@"Account  x"]);
+    race = YES;
+    assert(run(1) == -7 && !saved);
+    race = NO;
     testValue = [@"disposable" dataUsingEncoding:NSUTF8StringEncoding];
     assert(run(1) == 1 && run(0) == 1 && !lastPrompt);
-    assert(ds_keychain(3,expected.UTF8String,"OTHER","Set A",unchanged,&configChanged) == -1);
+    assert(ds_keychain(3,expected.UTF8String,"test","Set A","foreign",false,"","",unchanged,&configChanged) == -7);
+    assert([saved[K(kSecAttrLabel)] isEqual:@"test"]);
+    assert([consumer(@{K(kSecAttrService):@"test"}) isEqual:@[saved]]);
+    assert(([consumer(@{K(kSecAttrService):@"test", K(kSecAttrAccount):@"test"}) isEqual:@[saved]]));
+    assert([consumer(@{K(kSecAttrLabel):@"test"}) isEqual:@[saved]]);
+    denied = YES;
+    assert(run(0)==-1 && run(3)==-1 && !lastPrompt);
+    denied = NO;
+    assert(run(1)==-7 && !lastPrompt);
     duplicate = YES;
     assert(run(3) == -1 && !lastPrompt);
     duplicate = NO;
@@ -169,6 +215,43 @@ static void testQueries(void) {
     externalEdit = nil;
     assert(run(3) == 0 && writes == 3);
     assert(evaluations == before + 5 && invalidations == evaluations);
+    legacy = YES;
+    expected = [@"a" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    NSMutableDictionary *old = original.mutableCopy;
+    [old addEntriesFromDictionary:address(@"test", expected, YES)];
+    old[K(kSecAttrGeneric)] = [@"DevSwitch:v1:test" dataUsingEncoding:NSUTF8StringEncoding];
+    saved = old;
+    assert(run(0)==1 && run(2)==1 && run(3)==0);
+    legacy = NO;
+    former = expected;
+    expected = @"x";
+    retained = old;
+    before = evaluations;
+    authError = LAErrorUserCancel;
+    assert(transition(NO)==-2 && !saved && retained==old);
+    authError = 0;
+    externalEdit = ^{
+        NSMutableDictionary *copy = old.mutableCopy;
+        copy[K(kSecAttrModificationDate)] = NSDate.distantFuture;
+        retained = copy;
+    };
+    assert(transition(NO)==-6 && !saved);
+    externalEdit = nil;
+    retained = old;
+    hideCreated = YES;
+    assert(transition(NO)==-8 && saved && retained==old);
+    hideCreated = NO;
+    assert(run(0)==1 && transition(NO)==-7);
+    saved = nil; // Fresh attempt after a simulated external removal.
+    assert(transition(NO)==1 && saved && retained==old);
+    assert([saved[K(kSecAttrAccount)] isEqual:@"x"]);
+    NSDictionary *created = saved;
+    externalEdit = ^{saved = nil;};
+    assert(transition(YES)==-6 && retained==old);
+    externalEdit = nil;
+    saved = created;
+    assert(transition(YES)==0 && !retained && saved==created);
+    assert(evaluations==before+6);
 }
 
 int main(void) {

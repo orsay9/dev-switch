@@ -13,17 +13,23 @@ pub enum LinkState {
     Legacy,
     Verified,
     Installing,
+    Unstarted,
     Removing,
 }
 
-fn block(digest: &[u8; 32]) -> String {
+fn block(dir: &Path, digest: &[u8; 32]) -> String {
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    include_str!("../startup.zsh").replace("__BRIDGE_SHA256__", &hex)
+    let template = if super::super::legacy_dir(dir) {
+        include_str!("../startup-v2.zsh")
+    } else {
+        include_str!("../startup.zsh")
+    };
+    template.replace("__BRIDGE_SHA256__", &hex)
 }
 
 #[cfg(test)]
 pub(crate) fn test_block(binary: &[u8]) -> String {
-    block(&Sha256::digest(binary).into())
+    block(Path::new("."), &Sha256::digest(binary).into())
 }
 const MARK: &[u8] = b"DevSwitch zsh";
 const BRIDGE: &str = "zsh-bridge";
@@ -109,7 +115,7 @@ fn inspect(dir: &Path, rc: &[u8]) -> Result<Option<Installed>> {
     }
     let owner: Owner = read_json(&dir.join(OWNER))?;
     verify_bridge(dir, &owner)?;
-    let current = block(&owner.digest);
+    let current = block(dir, &owner.digest);
     for (bytes, state) in [
         (current.as_bytes(), LinkState::Verified),
         (BLOCK, LinkState::Legacy),
@@ -127,10 +133,23 @@ fn inspect(dir: &Path, rc: &[u8]) -> Result<Option<Installed>> {
     Err(CONFLICT.into())
 }
 
+#[cfg(any(test, not(feature = "smoke")))]
+pub(crate) fn detached(dir: &Path, home: &Path) -> Result<bool> {
+    if status(dir, home)? != LinkState::Off {
+        return Ok(false);
+    }
+    let rc = read_rc(&home.join(".zshrc"))?;
+    Ok(inspect(dir, rc.as_deref().unwrap_or_default())?.is_none())
+}
+
 pub fn status(dir: &Path, home: &Path) -> Result<LinkState> {
     if present(&dir.join(PENDING))? {
         let pending: Pending = read_json(&dir.join(PENDING))?;
-        pending.validate(dir, &read_rc(&home.join(".zshrc"))?)?;
+        let rc = read_rc(&home.join(".zshrc"))?;
+        pending.validate(dir, &rc)?;
+        if pending.unstarted(dir, &rc)? {
+            return Ok(LinkState::Unstarted);
+        }
         return Ok(if pending.enable {
             LinkState::Installing
         } else {
@@ -216,9 +235,68 @@ struct Pending {
     before: Option<Hash>,
     after: Option<Hash>,
     history: Option<Hash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_history: Option<Hash>,
+}
+
+// history 교체 전후 지문을 먼저 기록한다. 어느 파일 교체 직후 중단돼도 재검증할 수 있다.
+pub(super) fn stage_history(dir: &Path, bytes: &[u8]) -> Result<bool> {
+    let path = dir.join(PENDING);
+    if !present(&path)? {
+        return Ok(true);
+    }
+    let pending: Pending = read_json(&path)?;
+    let before = history_hash(dir)?;
+    // 이미 해제 단계에서 제거한 이력은 재생성하지 않는다.
+    if !pending.enable && before.is_none() {
+        return Ok(false);
+    }
+    if before != pending.history && !(before.is_some() && before == pending.next_history) {
+        return Err(CONFLICT.into());
+    }
+    verify_bridge(dir, &pending.owner)?;
+    let mut next = read_json::<Pending>(&path)?;
+    if pending != next {
+        return Err(CONFLICT.into());
+    }
+    next.history = before;
+    next.next_history = Some(Sha256::digest(bytes).into());
+    let file = tempfile::NamedTempFile::new_in(dir).map_err(|_| IO_ERROR)?;
+    serde_json::to_writer(file.as_file(), &next).map_err(|_| IO_ERROR)?;
+    file.as_file().sync_all().map_err(|_| IO_ERROR)?;
+    if read_json::<Pending>(&path)? != pending || history_hash(dir)? != before {
+        return Err(CONFLICT.into());
+    }
+    file.persist(path).map_err(|_| IO_ERROR)?;
+    Ok(true)
 }
 
 impl Pending {
+    // 구버전 실행 파일을 복사하기 전에 중단된 설치는 새 바이너리로 재개할 수 없다.
+    // 사용자 파일이 그대로이고 기존 설치 흔적이 전혀 없을 때만 명시적으로 취소한다.
+    fn unstarted(&self, dir: &Path, rc: &Option<Vec<u8>>) -> Result<bool> {
+        if !super::super::legacy_dir(dir)
+            || !self.enable
+            || hash(rc) != self.before
+            || present(&dir.join(BRIDGE))?
+        {
+            return Ok(false);
+        }
+        let bytes = rc.as_deref().unwrap_or_default();
+        if self.history.is_some()
+            || self.next_history.is_some()
+            || inspect(dir, bytes)?.is_some()
+            || self.owner.created != rc.is_none()
+            || self.after
+                != Some(
+                    Sha256::digest([block(dir, &self.owner.digest).as_bytes(), bytes].concat())
+                        .into(),
+                )
+        {
+            return Err(CONFLICT.into());
+        }
+        Ok(true)
+    }
     fn validate(&self, dir: &Path, rc: &Option<Vec<u8>>) -> Result<()> {
         let current = hash(rc);
         if self.before == self.after
@@ -244,7 +322,10 @@ impl Pending {
             verify_bridge(dir, &self.owner)?;
         }
         let history = history_hash(dir)?;
-        if history != self.history && (self.enable || installed || history.is_some()) {
+        if history != self.history
+            && !(history.is_some() && history == self.next_history)
+            && (self.enable || installed || history.is_some())
+        {
             return Err(CONFLICT.into());
         }
         Ok(())
@@ -273,7 +354,7 @@ impl Pending {
                         0o600,
                     )?;
                 }
-                bytes.splice(..0, block(&self.owner.digest).bytes());
+                bytes.splice(..0, block(dir, &self.owner.digest).bytes());
             } else {
                 let installed = inspect(dir, &bytes)?.ok_or(CONFLICT)?;
                 bytes.drain(installed.range);
@@ -314,6 +395,13 @@ pub fn configure(dir: &Path, home: &Path, enable: bool) -> Result<()> {
     let old = read_rc(&path)?;
     if present(&dir.join(PENDING))? {
         let pending: Pending = read_json(&dir.join(PENDING))?;
+        if !enable && pending.unstarted(dir, &old)? {
+            pending.validate(dir, &read_rc(&path)?)?;
+            if read_rc(&path)? != old || !pending.unstarted(dir, &old)? {
+                return Err(CONFLICT.into());
+            }
+            return fs::remove_file(dir.join(PENDING)).map_err(|_| IO_ERROR.into());
+        }
         if pending.enable != enable {
             return Err(CONFLICT.into());
         }
@@ -323,7 +411,7 @@ pub fn configure(dir: &Path, home: &Path, enable: bool) -> Result<()> {
     let owner = match inspect(dir, &bytes)? {
         Some(i) if enable => {
             if i.state == LinkState::Legacy {
-                bytes.splice(i.range, block(&i.owner.digest).bytes());
+                bytes.splice(i.range, block(dir, &i.owner.digest).bytes());
                 replace(&path, &old, &bytes, false)?;
             }
             return Ok(());
@@ -338,7 +426,7 @@ pub fn configure(dir: &Path, home: &Path, enable: bool) -> Result<()> {
                 created: old.is_none(),
                 digest: Sha256::digest(executable()?).into(),
             };
-            bytes.splice(..0, block(&owner.digest).bytes());
+            bytes.splice(..0, block(dir, &owner.digest).bytes());
             owner
         }
     };
@@ -349,6 +437,7 @@ pub fn configure(dir: &Path, home: &Path, enable: bool) -> Result<()> {
         before: hash(&old),
         after: hash(&after),
         history: history_hash(dir)?,
+        next_history: None,
     };
     create(
         dir,
@@ -447,7 +536,7 @@ mod tests {
             created: true,
             digest: Sha256::digest(&binary).into(),
         };
-        let rc = block(&owner.digest).into_bytes();
+        let rc = block(dir, &owner.digest).into_bytes();
         let digest = Some(Sha256::digest(&rc).into());
         let history = serde_json::to_vec(&History::default()).unwrap();
         let pending = Pending {
@@ -455,6 +544,7 @@ mod tests {
             owner,
             before: if enable { None } else { digest },
             after: if enable { digest } else { None },
+            next_history: None,
             history: (!enable).then(|| Sha256::digest(&history).into()),
         };
         create(dir, PENDING, &serde_json::to_vec(&pending).unwrap(), 0o600).unwrap();
@@ -471,10 +561,67 @@ mod tests {
             .unwrap();
         }
         if (enable && step >= 3) || (!enable && step == 0) {
-            fs::write(dir.join(".zshrc"), rc).unwrap();
+            crate::config::write_fixture(dir.join(".zshrc"), rc).unwrap();
         }
         if !enable && step < 2 {
             create(dir, HISTORY, &history, 0o600).unwrap();
+        }
+    }
+
+    #[test]
+    fn legacy_unstarted_install_can_be_cancelled_only_while_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let dir = home.join("app.devswitch.demo/session");
+        fs::create_dir_all(&dir).unwrap();
+        interrupted(&dir, true, 0);
+        assert_eq!(status(&dir, home).unwrap(), LinkState::Unstarted);
+        crate::config::write_fixture(home.join(".zshrc"), b"# changed").unwrap();
+        assert!(configure(&dir, home, false).is_err());
+        assert!(dir.join(PENDING).exists());
+        fs::remove_file(home.join(".zshrc")).unwrap();
+        configure(&dir, home, false).unwrap();
+        assert_eq!(status(&dir, home).unwrap(), LinkState::Off);
+    }
+
+    #[test]
+    fn old_path_pending_jobs_finish_before_session_swap() {
+        use crate::session::{tests::Fake, Session};
+        for (enable, step) in [
+            (true, 2),
+            (true, 3),
+            (false, 0),
+            (false, 1),
+            (false, 2),
+            (false, 3),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path();
+            fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
+            let base = home.join("Library/Application Support");
+            let root = base.join("io.github.orsay9.devswitch");
+            let old = base.join("app.devswitch.demo/session");
+            drop(Session::open(old.clone(), Fake::default()).unwrap());
+            interrupted(&old, enable, step);
+            let rc = home.join(".zshrc");
+            if old.join(".zshrc").exists() {
+                fs::rename(old.join(".zshrc"), &rc).unwrap();
+            }
+            let session = Session::open_app(&root, home, Fake::default()).unwrap();
+            assert_eq!(session.path, old);
+            assert!(session.migration_notice.is_some());
+            session.configure_zsh(home, enable).unwrap();
+            if enable {
+                assert!(fs::read_to_string(&rc)
+                    .unwrap()
+                    .contains("app.devswitch.demo"));
+                session.configure_zsh(home, false).unwrap();
+            }
+            assert!(!rc.exists());
+            drop(session);
+            let next = Session::open_app(&root, home, Fake::default()).unwrap();
+            assert_eq!(next.path, root.join("session"));
+            assert!(!old.join(BRIDGE).exists());
         }
     }
 
@@ -558,5 +705,76 @@ mod tests {
         assert!(configure(home, home, false).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), changed);
         assert!(home.join(BRIDGE).exists());
+    }
+    #[test]
+    fn audit_install_or_remove_interrupted_before_disable_all() {
+        use crate::config::{Data, Set, Variable};
+        use crate::session::Session;
+        #[derive(Default)]
+        struct Memory(std::cell::RefCell<Option<String>>);
+        impl Environment for Memory {
+            fn session(&self) -> Result<String> {
+                Ok("login".into())
+            }
+            fn read(&self, _: &str) -> Result<Option<String>> {
+                Ok(self.0.borrow().clone())
+            }
+            fn write(&self, _: &str, v: Option<&str>) -> Result<()> {
+                *self.0.borrow_mut() = v.map(String::from);
+                Ok(())
+            }
+        }
+        let mut failed = vec![];
+        for (enable, step) in [
+            (true, 2),
+            (true, 3),
+            (false, 0),
+            (false, 1),
+            (false, 2),
+            (false, 3),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let mut s = Session::open(dir.to_path_buf(), Memory::default()).unwrap();
+            s.edit(
+                "".into(),
+                Some(Set {
+                    id: "app".into(),
+                    name: "App".into(),
+                    data: Data::Environment {
+                        variables: vec![Variable::Plain {
+                            key: "MODE".into(),
+                            value: "dev".into(),
+                        }],
+                    },
+                }),
+            )
+            .unwrap();
+            s.activate("app").unwrap();
+            assert_eq!(s.env.read("MODE").unwrap().as_deref(), Some("dev"));
+            interrupted(dir, enable, step);
+            let env = s.env.0.borrow().clone();
+            drop(s);
+            let mut s =
+                Session::open(dir.to_path_buf(), Memory(std::cell::RefCell::new(env))).unwrap();
+            assert_eq!(
+                status(dir, dir).unwrap(),
+                if enable {
+                    LinkState::Installing
+                } else {
+                    LinkState::Removing
+                }
+            );
+            let _ = s.disable_all();
+            assert_eq!(s.env.read("MODE").unwrap(), None);
+            let result = s.configure_zsh(dir, enable);
+            if result.is_err() || dir.join(PENDING).exists() {
+                failed.push((enable, step));
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "zsh retry blocked after environment reset: {failed:?}"
+        );
     }
 }

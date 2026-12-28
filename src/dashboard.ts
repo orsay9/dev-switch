@@ -4,6 +4,11 @@ import type { Row } from "./types";
 import { profileList, type ProfileActions } from "./profiles";
 
 type Actions = ProfileActions & {
+  dataFolder: string;
+  migrationNotice: string;
+  linked: boolean;
+  retryLink: boolean;
+  linkError: string;
   select: (id: string) => void;
   switchSet: (row: Row) => void;
 };
@@ -91,11 +96,17 @@ export function renderDashboard(article: HTMLElement, rows: Row[], warnings: str
   cleanup.open = !!article.querySelector("details.cleanup[open]");
   cleanup.append(element("summary", "앱 제거 전 확인 사항"));
   const steps = element("ol");
-  for (const step of [
-    "모두 끄기 후 ‘확인 필요’가 남으면 먼저 복원하세요. 앱 종료만으로는 Hosts와 환경변수가 해제되지 않습니다.",
-    "새 zsh 탭 연동을 해제하고, 삭제할 Keychain 항목은 각 세트에서 등록 해제하세요.",
-    "메뉴 막대에서 종료한 뒤 앱을 삭제하세요. 설정도 지우려면 Finder에서 ⇧⌘G로 아래 폴더를 열고 내용을 확인한 뒤 휴지통으로 옮기세요.",
-  ]) steps.append(element("li", step));
-  cleanup.append(steps, element("code", "~/Library/Application Support/app.devswitch.demo/"));
+  steps.append(
+    element("li", "모두 끄기를 누르세요. ‘확인 필요’가 남으면 먼저 복원하세요. 앱을 종료해도 Hosts와 환경변수 설정은 유지됩니다."),
+    element("li", "새 zsh 탭 연동을 해제하세요. 삭제할 비밀키만 각 세트에서 등록 해제하세요. 계속 사용할 항목은 조회 정보를 확인해 두세요."),
+  );
+  const pending = actions.migrationNotice || actions.linkError ||
+    ((actions.linked || actions.retryLink) && "새 zsh 탭 연동 작업을 마치고 해제하세요.") ||
+    ((active.length || issues.length || warnings.length) && "모두 끄기 후 남은 복원 기록과 경고를 먼저 확인하세요.");
+  if (!pending && actions.dataFolder)
+    steps.append(element("li", "메뉴 막대에서 종료한 뒤 DevSwitch를 삭제하세요. 설정까지 지우려면 Finder에서 ⇧⌘G로 아래 폴더를 열고 보관할 파일이 없는지 확인한 뒤 휴지통으로 옮기세요."));
+  cleanup.append(steps);
+  if (pending) cleanup.append(element("p", pending + " 폴더 삭제를 보류하세요.", "warning"));
+  cleanup.append(element("code", actions.dataFolder));
   article.replaceChildren(title, stats, profiles, heading, list, cleanup);
 }

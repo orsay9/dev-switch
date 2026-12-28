@@ -21,13 +21,13 @@ export function button(text: string, click: () => void, className = "") {
 export function status(row: Row, manager: boolean) {
   if (row.attention) return { label: "확인 필요", tone: "warning" };
   if (row.kind === "proxy" && !row.switchable)
-    return { label: manager ? "저장 전용" : "저장됨 · 미적용" };
+    return { label: manager ? "읽기 전용" : "지원 중단" };
   if (row.data?.kind === "environment") {
     const keys = row.data.variables.filter(v => v.source === "keychain");
     if (keys.length) {
-      if (keys.some(v => v.state === "unknown"))
+      if (keys.some(v => v.state === "unknown" || v.previous?.state === "unknown"))
         return { label: "조회 불가 · 확인 필요", tone: "warning" };
-      if (keys.some(v => v.state === "missing"))
+      if (keys.some(v => v.state === "missing" || v.previous?.state === "missing"))
         return { label: "항목 누락 · 확인 필요", tone: "warning" };
       const count = keys.filter(v => v.state === "registered").length;
       return { label: keys.length > 1 ? `등록 ${count}/${keys.length}` : count ? "등록됨" : "미등록" };

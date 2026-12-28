@@ -16,7 +16,8 @@ use std::{
 
 const SCRIPT: &str = include_str!("replace.pl");
 const FAILED: &str = "권한 작업 실패 · 시스템 상태를 확인하세요.";
-const DISCONNECTED: &str = "Hosts 인증 연결 종료 · 적용 상태를 확인하고 다시 시도하세요.";
+pub(super) const DISCONNECTED: &str =
+    "Hosts 인증 연결 종료 · 적용 상태를 확인하고 다시 시도하세요.";
 
 // 한 세션의 Hosts가 보유하므로 창을 닫아도 인증은 유지된다.
 #[derive(Clone, Default)]
@@ -139,10 +140,24 @@ impl Hosts {
             SCRIPT.to_owned(),
             " with administrator privileges with prompt \"DevSwitch: 앱 종료까지 시스템 Hosts 변경 허용\"",
         );
+        #[cfg(test)]
+        let source = source.replace(
+            "my $ok=eval { replace_block(@request); 1 };",
+            r#"if (-e "$dir/mock-delay") {
+                shutdown($peer,1) or die;
+                for (1..500) {
+                    last unless -e "$dir/mock-delay";
+                    select(undef,undef,undef,0.01);
+                }
+                die if -e "$dir/mock-delay";
+            }
+            my $ok=eval { replace_block(@request); 1 };"#,
+        );
         Helper::launch(&source, authorization)
     }
 }
 
+#[cfg(test)]
 impl Helper {
     pub(crate) fn finish_requests(&self) {
         let _ = self.socket.shutdown(std::net::Shutdown::Write);
@@ -166,10 +181,7 @@ impl Helper {
     }
 
     pub(crate) fn alias_helper() -> Result<Self> {
-        #[cfg(not(any(test, feature = "smoke")))]
-        let (commands, auth) = (include_str!("../proxy/ifconfig.pl"),
-            " with administrator privileges with prompt \"DevSwitch: 앱 종료까지 임시 VIP 추가·제거 허용 (lo0)\"");
-        #[cfg(any(test, feature = "smoke"))]
+        crate::proxy::AUTH_CALLS.set(crate::proxy::AUTH_CALLS.get() + 1);
         let (commands, auth) = (
             "my %fake; sub present { $fake{$_[0]} // 0 } sub change { $fake{$_[0]}=$_[1]; }",
             "",
@@ -185,7 +197,8 @@ impl Helper {
         socket.read_exact(&mut byte)?;
         Ok(byte[0])
     }
-
+}
+impl Helper {
     fn launch(source: &str, authorization: &str) -> Result<Self> {
         let dir = tempfile::Builder::new()
             .prefix("devswitch-")
@@ -239,10 +252,14 @@ end try"#,
 }
 
 impl Hosts {
-    pub(super) fn permissions(&self) -> Result<[u8; 32]> {
-        let mut hash = [0; 32];
-        self.exchange("permissions\n", &mut hash)?;
-        Ok(hash)
+    pub(super) fn permissions(&self) -> Result<(i32, [u8; 32])> {
+        let mut data = [0; 36];
+        self.exchange("permissions\n", &mut data)?;
+        let pid = i32::from_be_bytes(data[..4].try_into().unwrap());
+        if pid <= 1 {
+            return Err(FAILED.into());
+        }
+        Ok((pid, data[4..].try_into().unwrap()))
     }
 
     pub(super) fn verify(&self, before: &[u8], permissions: Option<&[u8; 32]>) -> Result<()> {
@@ -256,12 +273,13 @@ impl Hosts {
         before: &[u8],
         range: Range<usize>,
         block: &str,
-        permissions: &[u8; 32],
+        ticket: &(i32, [u8; 32]),
     ) -> Result<()> {
         let request = format!(
-            "{} {} {} {} {}\n",
+            "{} {} {} {} {} {}\n",
+            ticket.0,
             digest(before),
-            hex(permissions),
+            hex(&ticket.1),
             range.start,
             range.len(),
             hex(block.as_bytes())
@@ -270,6 +288,8 @@ impl Hosts {
     }
 
     fn exchange(&self, request: &str, payload: &mut [u8]) -> Result<()> {
+        #[cfg(test)]
+        self.requests.set(self.requests.get() + 1);
         #[cfg(feature = "smoke")]
         crate::smoke::mock_authorization(self.path.parent().unwrap())?;
         let mut slot = self.auth.0.lock().map_err(|_| DISCONNECTED)?;
@@ -368,7 +388,7 @@ mod tests {
         h.cancel = true;
         let original = h.read().unwrap();
         assert!(h
-            .write(&original, original.len()..original.len(), "", &[0; 32])
+            .write(&original, original.len()..original.len(), "", &(2, [0; 32]))
             .unwrap_err()
             .contains("취소"));
         assert_eq!(h.read().unwrap(), original);

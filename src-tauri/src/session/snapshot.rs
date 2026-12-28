@@ -3,6 +3,8 @@ use super::*;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    data_folder: String,
+    migration_notice: Option<String>,
     selected_profile: Option<String>,
     profiles: Vec<crate::config::Profile>,
     pub(super) rows: Vec<serde_json::Value>,
@@ -21,6 +23,19 @@ impl Snapshot {
             .into_iter()
             .flatten()
             .count();
+        if self.migration_notice.is_some()
+            || self.zsh_error.is_some()
+            || matches!(
+                self.zsh,
+                Some(
+                    zsh::LinkState::Installing
+                        | zsh::LinkState::Removing
+                        | zsh::LinkState::Unstarted
+                )
+            )
+        {
+            issues += 1;
+        }
         for row in &self.rows {
             let variables = row["data"]["variables"].as_array().into_iter().flatten();
             let mut keychain = false;
@@ -28,7 +43,11 @@ impl Snapshot {
             for var in variables {
                 if var["source"] == "keychain" {
                     keychain = true;
-                    missing |= matches!(var["state"].as_str(), Some("missing" | "unknown"));
+                    missing |= matches!(var["state"].as_str(), Some("missing" | "unknown"))
+                        || matches!(
+                            var["previous"]["state"].as_str(),
+                            Some("missing" | "unknown")
+                        );
                 }
             }
             if row["attention"] == true || missing {
@@ -55,38 +74,24 @@ impl<E: Environment> Session<E> {
         };
         let mut rows = Vec::new();
         let hosts = self.hosts.status(&self.config);
-        let pending = self.proxies.pending(&self.path);
+        let pending = crate::proxy::pending(&self.path, false);
         let mut orphan = pending.as_ref().cloned().unwrap_or_default();
-        let unhealthy: HashSet<_> = self
-            .proxies
-            .ids()
-            .into_iter()
-            .filter(|id| !self.proxies.healthy(id))
-            .collect();
         let recorded = hosts.is_err().then(|| self.hosts.ids().unwrap_or_default());
         for set in &self.config.sets {
             if matches!(set.data, Data::Proxy { .. }) {
-                let enabled = self.proxies.contains(&set.id);
-                let plan = crate::proxy::Plan::new(set);
-                let issue = if enabled && (!self.proxies.connected() || unhealthy.contains(&set.id))
-                {
-                    Some("VIP 변경 또는 중계 중단 · 해제를 재시도하세요.".to_owned())
-                } else if let (Ok(plan), Ok(ips)) = (&plan, &pending) {
+                let issue = crate::proxy::Plan::new(set).ok().and_then(|plan| {
                     orphan.remove(&plan.ip);
-                    ips.contains(&plan.ip).then(|| {
+                    pending.as_ref().ok()?.contains(&plan.ip).then(|| {
                         format!(
-                            "VIP {} 확인 필요 · 주소 상태를 확인하고 모두 끄기를 재시도하세요.",
+                            "VIP {} 확인 필요 · 상태를 확인한 뒤 복원을 재시도하세요.",
                             plan.ip
                         )
                     })
-                } else {
-                    None
-                };
-                let unsupported = plan.err();
+                });
                 rows.push(serde_json::json!({
                     "id":set.id,"name":set.name,"kind":"proxy","data":set.data,
-                    "enabled":enabled,"attention":issue.is_some(),"switchable":unsupported.is_none(),
-                    "message":issue.or(unsupported).or_else(||self.errors.get(&set.id).cloned())
+                    "enabled":false,"attention":issue.is_some(),"switchable":false,"editLocked":true,
+                    "message":issue.as_deref().unwrap_or(crate::proxy::RETIRED)
                 }));
                 continue;
             }
@@ -182,6 +187,14 @@ impl<E: Environment> Session<E> {
             }
         }
         Ok(Snapshot {
+            data_folder: {
+                let root = self.path.parent().ok_or("설정 폴더 확인 실패")?;
+                match root.strip_prefix(home) {
+                    Ok(relative) => format!("~/{}/", relative.display()),
+                    Err(_) => format!("{}/", root.display()),
+                }
+            },
+            migration_notice: self.migration_notice.clone(),
             selected_profile: self.selected_profile.clone(),
             profiles: self.config.profiles.clone(),
             rows,
@@ -223,6 +236,8 @@ mod tests {
     fn counts_global_warnings_once_and_excludes_registered_keychain() {
         let mut s = Snapshot {
             profiles: vec![],
+            data_folder: String::new(),
+            migration_notice: None,
             selected_profile: None,
             rows: vec![],
             journal_error: Some("journal".into()),

@@ -37,6 +37,11 @@ impl<E: Environment> Session<E> {
         } else {
             return Err(STALE.into());
         };
+        for member in wanted {
+            if matches!(self.find(member)?.data, Data::Proxy { .. }) {
+                return Err("이 프로필에는 지원이 중단된 Proxy가 포함되어 있어 적용하지 않았습니다. 프로필 편집에서 Proxy를 제외한 뒤 다시 시도하세요.".into());
+            }
+        }
         let mut off: BTreeSet<_> = self
             .owned
             .iter()
@@ -72,17 +77,6 @@ impl<E: Environment> Session<E> {
                         false
                     }
                 }
-                Data::Proxy { .. } => {
-                    if self.proxies.contains(member) {
-                        if !self.proxies.verified_owner(&self.path, member)? {
-                            return Err(STALE.into());
-                        }
-                        true
-                    } else {
-                        off.extend(self.proxies.conflicts(&self.path, set)?);
-                        false
-                    }
-                }
                 _ => return Err(STALE.into()),
             };
             if enabled {
@@ -95,11 +89,6 @@ impl<E: Environment> Session<E> {
         for old in &off {
             match self.find(old)?.data {
                 Data::Hosts { .. } => release_hosts.push(old.clone()),
-                Data::Proxy { .. } => {
-                    if !self.proxies.verified_owner(&self.path, old)? {
-                        return Err(STALE.into());
-                    }
-                }
                 Data::Environment { .. } => {
                     let session = self.env.session()?;
                     self.verify_variables(old, &session)?;
@@ -220,11 +209,6 @@ impl<E: Environment> Session<E> {
                 if matches!(self.find(id)?.data, Data::Hosts { .. }) {
                     continue;
                 }
-                if matches!(self.find(id)?.data, Data::Proxy { .. })
-                    && !self.proxies.verified_owner(&self.path, id)?
-                {
-                    return Err(STALE.into());
-                }
                 released.push(id);
                 self.switch_set(id, false)?;
             }
@@ -237,7 +221,6 @@ impl<E: Environment> Session<E> {
                         self.check_journal()?;
                         self.enable(id, plan.base.as_ref())?;
                     }
-                    Data::Proxy { .. } => self.switch_set(id, true)?,
                     _ => return Err(STALE.into()),
                 }
                 applied.push(id);
@@ -246,12 +229,8 @@ impl<E: Environment> Session<E> {
             self.check_config()?;
             self.check_journal()?;
             for id in plan.on.iter().chain(&plan.keep) {
-                match self.find(id)?.data {
-                    Data::Environment { .. } => self.verify_variables(id, &self.env.session()?)?,
-                    Data::Proxy { .. } if !self.proxies.verified_owner(&self.path, id)? => {
-                        return Err(STALE.into())
-                    }
-                    _ => {}
+                if matches!(self.find(id)?.data, Data::Environment { .. }) {
+                    self.verify_variables(id, &self.env.session()?)?;
                 }
             }
             // 마지막 단계에서만 Hosts 전체 변경분을 한 번에 반영한다.
@@ -264,31 +243,13 @@ impl<E: Environment> Session<E> {
             for id in applied.into_iter().rev() {
                 self.check_interrupted(&log)?;
                 self.check_config()?;
-                if !matches!(self.find(id)?.data, Data::Proxy { .. })
-                    || self.proxies.verified_owner(&self.path, id).unwrap_or(false)
-                {
-                    let _ = self.switch_set(id, false);
-                }
+                let _ = self.switch_set(id, false);
             }
             for id in released.into_iter().rev() {
                 self.check_interrupted(&log)?;
                 self.check_config()?;
-                match self.find(id)?.data {
-                    Data::Environment { .. } => {
-                        if let Some(base) = &plan.base {
-                            let _ = self.reapply_variables(id, base);
-                        }
-                    }
-                    Data::Proxy { .. }
-                        if !self.proxies.contains(id)
-                            && self
-                                .proxies
-                                .conflicts(&self.path, self.find(id)?)
-                                .is_ok_and(|ids| ids.is_empty()) =>
-                    {
-                        let _ = self.switch_set(id, true);
-                    }
-                    _ => {}
+                if let Some(base) = &plan.base {
+                    let _ = self.reapply_variables(id, base);
                 }
             }
             if !self

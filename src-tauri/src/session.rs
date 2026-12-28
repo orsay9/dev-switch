@@ -1,4 +1,8 @@
 mod apply_profile;
+mod migration;
+fn legacy_dir(path: &std::path::Path) -> bool {
+    path.ends_with("app.devswitch.demo/session")
+}
 pub mod dotenv;
 mod profiles;
 mod replacement;
@@ -41,14 +45,22 @@ pub struct Session<E> {
     journal: Journal,
     env: E,
     hosts: crate::hosts::Hosts,
-    proxies: crate::proxy::Manager,
     errors: BTreeMap<String, String>,
     _lock: File,
+    _other_lock: Option<File>,
+    migration_notice: Option<String>,
 }
 
 impl<E: Environment> Session<E> {
     pub fn configure_zsh(&self, home: &std::path::Path, enable: bool) -> Result<()> {
         if enable {
+            if self.migration_notice.is_some()
+                && zsh::status(&self.path, home)? != zsh::LinkState::Installing
+            {
+                return Err(
+                    "기존 연동을 해제하고 앱을 재시작해 이전을 완료한 뒤 다시 연동하세요.".into(),
+                );
+            }
             self.check_config()?;
             self.check_journal()?;
         }
@@ -56,23 +68,28 @@ impl<E: Environment> Session<E> {
     }
     #[cfg(test)]
     pub fn has_records(&self) -> bool {
-        !self.proxies.ids().is_empty()
+        !crate::proxy::pending(&self.path, false).is_ok_and(|ips| ips.is_empty())
             || !self.journal.is_empty()
             || self.hosts.needs_recovery().unwrap_or(true)
     }
+    #[cfg(any(test, feature = "smoke"))]
     pub fn open(path: PathBuf, env: E) -> Result<Self> {
+        let lock = Self::lock(&path)?;
+        Self::load(path, env, lock)
+    }
+    fn lock(path: &std::path::Path) -> Result<File> {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
         // Even an empty Proxy marker exposes its VIP in the filename.
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(&path)
+            .create(path)
             .map_err(|_| "Mac 설정 폴더를 만들 수 없습니다.")?;
         let directory = File::options()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(&path)
+            .open(path)
             .map_err(|_| "Mac 설정 폴더를 확인하세요.")?;
         let mut permissions = directory
             .metadata()
@@ -86,6 +103,7 @@ impl<E: Environment> Session<E> {
         }
         let lock = File::options()
             .write(true)
+            .mode(0o600)
             .create(true)
             .truncate(false)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -93,15 +111,25 @@ impl<E: Environment> Session<E> {
             .map_err(|_| "세션 잠금 실패")?;
         lock.try_lock()
             .map_err(|_| "다른 DevSwitch가 실행 중입니다. 한 앱만 실행하세요.")?;
-        let proxies = crate::proxy::Manager::default();
-        let pending = proxies.pending(&path);
+        Ok(lock)
+    }
+    fn load(path: PathBuf, env: E, lock: File) -> Result<Self> {
+        let pending = crate::proxy::pending(&path, false);
         let file = path.join("config.json");
         let config = match Config::read(&file) {
             Ok(config) => config,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if ["recovery.json", "hosts-state.json", "switch-pending.json"]
-                    .iter()
-                    .any(|name| path.join(name).try_exists().unwrap_or(true))
+                if [
+                    "recovery.json",
+                    "hosts-state.json",
+                    "switch-pending.json",
+                    "zsh-bridge",
+                    "zsh-install.json",
+                    "zsh-pending.json",
+                    "zsh-history.json",
+                ]
+                .iter()
+                .any(|name| path.join(name).try_exists().unwrap_or(true))
                 {
                     return Err(
                         "복원 기록은 있지만 설정 파일이 없습니다. 원본을 확인하세요.".into(),
@@ -148,7 +176,6 @@ impl<E: Environment> Session<E> {
             selected_profile: None,
             owned: HashSet::new(),
             hosts: crate::hosts::Hosts::open(&path)?,
-            proxies,
             config,
             vault: secrets::Vault::default(),
             path,
@@ -156,6 +183,8 @@ impl<E: Environment> Session<E> {
             env,
             errors: BTreeMap::new(),
             _lock: lock,
+            _other_lock: None,
+            migration_notice: None,
         })
     }
 
@@ -167,14 +196,15 @@ impl<E: Environment> Session<E> {
             .ok_or_else(|| "세트를 다시 선택하세요.".into())
     }
 
-    pub fn stop_proxies(&mut self) -> Result<()> {
-        let mut result = Ok(());
-        for id in self.proxies.ids() {
-            if let Err(e) = self.proxies.stop(&self.path, &id) {
-                result = Err(e);
-            }
+    pub fn check_vips(&self, retry: bool) -> Result<()> {
+        let pending = crate::proxy::pending(&self.path, retry)?;
+        if pending.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "미해결 VIP {pending:?} · 주소 소유자와 상태를 확인하세요."
+            ))
         }
-        result
     }
 
     pub fn move_set(&mut self, id: &str, to: &str) -> Result<()> {
@@ -205,6 +235,13 @@ impl<E: Environment> Session<E> {
         } else {
             Some(self.find(&id)?)
         };
+        if old
+            .into_iter()
+            .chain(draft.as_ref())
+            .any(|s| matches!(s.data, Data::Proxy { .. } | Data::RetiredTcp { .. }))
+        {
+            return Err(crate::proxy::RETIRED.into());
+        }
         if old.is_some_and(|set| matches!(set.data, Data::Environment { .. }) && !set.locked()) {
             self.check_journal()?;
         }
@@ -221,13 +258,10 @@ impl<E: Environment> Session<E> {
             next.sets.push(draft.ok_or("세트가 없습니다.")?);
         } else {
             let old = self.find(&id)?;
-            if matches!(old.data, Data::Proxy { .. }) {
-                self.proxies.recovered(&self.path, old)?;
-            }
             if draft.as_ref().is_none_or(|s| s.data != old.data) {
                 let protected_host = matches!(old.data, Data::Hosts { .. })
                     && self.hosts.status(&self.config)?.protected.contains(&id);
-                if self.proxies.contains(&id) || self.journal.contains_key(&id) || protected_host {
+                if self.journal.contains_key(&id) || protected_host {
                     return Err("먼저 세트를 끄고 복원 상태를 확인하세요.".into());
                 }
             }
@@ -266,7 +300,7 @@ impl<E: Environment> Session<E> {
 
     pub fn switch(&mut self, id: &str, target: bool) -> Result<()> {
         let result = self.switch_set(id, target);
-        if !target && result.is_ok() {
+        if result.is_ok() {
             self.owned.remove(id);
         }
         result
@@ -275,18 +309,11 @@ impl<E: Environment> Session<E> {
     fn switch_set(&mut self, id: &str, target: bool) -> Result<()> {
         self.choice = None;
         if matches!(self.find(id)?.data, Data::Proxy { .. }) {
-            self.errors.remove(id);
-            if !target {
-                self.proxies.recovered(&self.path, self.find(id)?)?;
-                return self.proxies.stop(&self.path, id);
-            }
-            self.check_config()?;
-            let set = self.find(id)?.clone();
-            let result = self.proxies.start(&self.path, &set);
-            if let Err(reason) = &result {
-                self.errors.insert(id.into(), reason.clone());
-            }
-            return result;
+            return if target {
+                Err(crate::proxy::RETIRED.into())
+            } else {
+                crate::proxy::retry(&self.path, self.find(id)?)
+            };
         }
         if self.find(id)?.locked() {
             return Err("Keychain 항목은 전환할 수 없습니다.".into());
@@ -332,11 +359,7 @@ impl<E: Environment> Session<E> {
         self.selected_profile = None;
         self.choice = None;
         let ids: Vec<_> = self.journal.keys().cloned().collect();
-        let proxy_failed = self.stop_proxies().is_err()
-            || !self
-                .proxies
-                .pending(&self.path)
-                .is_ok_and(|ips| ips.is_empty());
+        let proxy_error = self.check_vips(true).err();
         let mut failed = 0;
         // 여러 Hosts 세트도 한 번의 인증으로 해제한다.
         let mut global_errors = Vec::new();
@@ -346,9 +369,7 @@ impl<E: Environment> Session<E> {
                 .and_then(|_| self.hosts.change(&self.config, None))
             {
                 let recorded = self.hosts.ids().unwrap_or_default();
-                if recorded.is_empty() {
-                    global_errors.push(reason.clone());
-                }
+                global_errors.push(format!("Hosts · {reason}"));
                 for id in recorded {
                     self.errors.insert(id, reason.clone());
                     failed += 1;
@@ -361,12 +382,16 @@ impl<E: Environment> Session<E> {
             global_errors.extend(self.hosts.status(&self.config).err());
         }
         for id in ids {
-            if self.switch(&id, false).is_err() {
+            if let Err(reason) = self.switch(&id, false) {
+                global_errors.push(format!("{} · {reason}", self.set_label(&id).unwrap_or(id)));
                 failed += 1;
             }
         }
-        if proxy_failed {
-            global_errors.push("VIP 회수 미확인 · 주소와 복구 기록을 확인하세요.".into());
+        global_errors.extend(proxy_error);
+        match self.interrupted() {
+            Ok(Some(_)) => global_errors.push("중단된 전환을 설정 관리에서 확인하세요.".into()),
+            Err(reason) => global_errors.push(reason),
+            Ok(None) => {}
         }
         if self.check_journal().is_err() {
             global_errors.push("환경변수 복원 기록을 확인하세요.".into());

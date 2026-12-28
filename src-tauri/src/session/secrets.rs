@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::Variable;
+use crate::config::{Secret, SecretFormat, Variable};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -29,17 +29,8 @@ pub enum Operation {
     Add,
     Replace,
     Remove,
-}
-
-fn secrets(set: &Set) -> impl Iterator<Item = (&str, &str)> {
-    let vars = match &set.data {
-        Data::Environment { variables } => variables.as_slice(),
-        _ => &[],
-    };
-    vars.iter().filter_map(|v| match v {
-        Variable::Keychain { key, secret_ref } => Some((key.as_str(), secret_ref.as_str())),
-        _ => None,
-    })
+    Migrate,
+    Retire,
 }
 
 fn account(id: &str, key: &str, reference: &str) -> Result<String> {
@@ -60,152 +51,6 @@ fn account(id: &str, key: &str, reference: &str) -> Result<String> {
     Ok(address)
 }
 
-// Only app-generated references from a saved set can reach the adapter.
-#[derive(Default)]
-pub(super) struct Vault {
-    #[cfg(any(test, feature = "smoke"))]
-    pub(super) items: BTreeMap<String, usize>,
-    #[cfg(any(test, feature = "smoke"))]
-    pub(super) denied: bool,
-    #[cfg(test)]
-    pub(super) auth_error: Option<i32>,
-}
-impl Vault {
-    #[cfg(not(any(test, feature = "smoke")))]
-    fn run(
-        &self,
-        op: Operation,
-        account: &str,
-        key: &str,
-        name: &str,
-        config: Option<&SavedConfig<'_>>,
-    ) -> Result<bool> {
-        use std::ffi::{c_char, c_void, CString};
-        unsafe extern "C" {
-            fn ds_keychain(
-                op: i32,
-                account: *const c_char,
-                key: *const c_char,
-                name: *const c_char,
-                unchanged: unsafe extern "C" fn(*const c_void) -> bool,
-                config: *const c_void,
-            ) -> i32;
-        }
-        unsafe extern "C" fn unchanged(ptr: *const c_void) -> bool {
-            // SAFETY: ds_keychain only calls back synchronously on the caller's thread.
-            unsafe { ptr.cast::<SavedConfig<'_>>().as_ref() }.is_some_and(SavedConfig::unchanged)
-        }
-        let account = CString::new(account).map_err(|_| ERROR)?;
-        let key = CString::new(key).map_err(|_| ERROR)?;
-        let name = CString::new(name).map_err(|_| ERROR)?;
-        let ptr = config.map_or(std::ptr::null(), |c| std::ptr::from_ref(c).cast());
-        // SAFETY: All borrowed strings and the config remain live until the call returns.
-        let status = unsafe {
-            ds_keychain(
-                op as i32,
-                account.as_ptr(),
-                key.as_ptr(),
-                name.as_ptr(),
-                unchanged,
-                ptr,
-            )
-        };
-        Self::result(status)
-    }
-
-    #[cfg(any(test, not(feature = "smoke")))]
-    fn result(status: i32) -> Result<bool> {
-        match status {
-            0 => Ok(false),
-            1 => Ok(true),
-            -2 => Err("취소했습니다.".into()),
-            -3 => Err("비밀값은 1~4096바이트로 입력하세요.".into()),
-            -4 => Err("Mac 본인 인증을 사용할 수 없습니다. 변경하지 않았습니다.".into()),
-            -5 => Err("Mac 본인 인증에 실패했습니다. 변경하지 않았습니다.".into()),
-            -6 => Err(CHANGED.into()),
-            _ => Err(ERROR.into()),
-        }
-    }
-
-    fn status(&self, account: &str, key: &str) -> Result<bool> {
-        #[cfg(any(test, feature = "smoke"))]
-        {
-            let _ = (key, Operation::Status);
-            #[cfg(feature = "smoke")]
-            if let Some(dir) = std::env::var_os("DEVSWITCH_SMOKE_DIR") {
-                let path = std::path::PathBuf::from(dir).join("mock-vault");
-                match std::fs::read_to_string(path).as_deref() {
-                    Ok("missing") => return Ok(false),
-                    Ok("unknown") => return Err(ERROR.into()),
-                    _ => {}
-                }
-            }
-            if self.denied {
-                return Err(ERROR.into());
-            }
-            Ok(self.items.contains_key(account))
-        }
-        #[cfg(not(any(test, feature = "smoke")))]
-        self.run(Operation::Status, account, key, "", None)
-    }
-
-    fn apply(
-        &mut self,
-        op: Operation,
-        account: &str,
-        key: &str,
-        name: &str,
-        config: &SavedConfig<'_>,
-    ) -> Result<()> {
-        #[cfg(any(test, feature = "smoke"))]
-        {
-            let _ = name;
-            let found = self.status(account, key)?;
-            if matches!(op, Operation::Replace | Operation::Remove) {
-                #[cfg(test)]
-                if let Some(error) = self.auth_error {
-                    Self::result(error)?;
-                }
-                #[cfg(feature = "smoke")]
-                if let Some(dir) = std::env::var_os("DEVSWITCH_SMOKE_DIR") {
-                    crate::smoke::mock_authorization(&std::path::PathBuf::from(dir))?;
-                }
-            }
-            if !config.unchanged() {
-                return Err(CHANGED.into());
-            }
-            match op {
-                Operation::Add if !found => {
-                    self.items.insert(account.into(), 1);
-                }
-                Operation::Replace if found => *self.items.get_mut(account).unwrap() += 1,
-                Operation::Remove => {
-                    self.items.remove(account);
-                }
-                _ => return Err(ERROR.into()),
-            }
-        }
-        #[cfg(not(any(test, feature = "smoke")))]
-        if self.run(op, account, key, name, Some(config))? != (op != Operation::Remove) {
-            return Err(ERROR.into());
-        }
-        Ok(())
-    }
-}
-
-pub(super) fn validate(set: &Set) -> Result<()> {
-    for (key, variable) in set.variables()? {
-        match variable {
-            Variable::Keychain { secret_ref, .. } if secret_ref != EMPTY => {
-                account(&set.id, key, secret_ref)?;
-            }
-            Variable::Plain { .. } => check_variable_name(key)?,
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn resolve_plain(source: Option<&Set>, draft: &mut Set) -> Result<()> {
     if let Data::Environment { variables } = &mut draft.data {
         for v in variables {
@@ -223,80 +68,372 @@ pub(super) fn resolve_plain(source: Option<&Set>, draft: &mut Set) -> Result<()>
     Ok(())
 }
 
+const LEGACY: &str = "app.devswitch.demo.secret.v1";
+const UNVERIFIED: &str = "등록 후 Keychain을 확인하지 못했습니다. 참조를 유지했습니다. 접근 권한과 등록 상태를 확인하세요.";
+const COLLISION: &str =
+    "같은 Service와 Account를 사용하는 항목이 있습니다. 다른 계정을 지정하세요.";
+struct Address {
+    key: String,
+    account: String,
+    legacy: bool,
+    marker: String,
+}
+impl Address {
+    fn new(id: &str, s: &Secret) -> Result<Self> {
+        let digest = account(id, &s.key, &s.secret_ref)?;
+        let legacy = s.format.is_none();
+        Ok(Self {
+            key: s.key.clone(),
+            legacy,
+            account: if legacy {
+                digest.clone()
+            } else {
+                s.account.clone().unwrap_or_else(|| s.key.clone())
+            },
+            marker: if legacy {
+                format!("DevSwitch:v1:{}", s.key)
+            } else {
+                format!("DevSwitch:v2:{digest}")
+            },
+        })
+    }
+    fn service(&self) -> &str {
+        if self.legacy {
+            LEGACY
+        } else {
+            &self.key
+        }
+    }
+    fn label(&self) -> String {
+        if self.legacy {
+            format!("DevSwitch · {}", self.key)
+        } else {
+            self.key.clone()
+        }
+    }
+    #[cfg(any(test, feature = "smoke"))]
+    fn identity(&self) -> (String, String) {
+        (self.service().into(), self.account.clone())
+    }
+}
+impl Secret {
+    fn previous(&self) -> Option<Secret> {
+        Some(Secret {
+            key: self.key.clone(),
+            secret_ref: self.previous_ref.clone()?,
+            format: None,
+            previous_ref: None,
+            account: None,
+        })
+    }
+    fn legacy(&self) -> bool {
+        self.secret_ref != EMPTY && self.format.is_none()
+    }
+}
+fn secrets(set: &Set) -> impl Iterator<Item = &Secret> {
+    let vars = match &set.data {
+        Data::Environment { variables } => variables.as_slice(),
+        _ => &[],
+    };
+    vars.iter().filter_map(|v| match v {
+        Variable::Keychain(s) => Some(s),
+        _ => None,
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Vault {
+    #[cfg(any(test, feature = "smoke"))]
+    pub(super) items: BTreeMap<(String, String), (String, usize)>,
+    #[cfg(any(test, feature = "smoke"))]
+    pub(super) denied: bool,
+    #[cfg(test)]
+    pub(super) auth_error: Option<i32>,
+    #[cfg(test)]
+    pub(super) add_unverified: bool,
+}
+
+impl Vault {
+    #[cfg(not(any(test, feature = "smoke")))]
+    fn run(
+        &self,
+        op: Operation,
+        target: &Address,
+        companion: Option<&Address>,
+        name: &str,
+        config: Option<&SavedConfig<'_>>,
+    ) -> Result<bool> {
+        use std::ffi::{c_char, c_void, CString};
+        unsafe extern "C" {
+            fn ds_keychain(
+                op: i32,
+                account: *const c_char,
+                key: *const c_char,
+                name: *const c_char,
+                marker: *const c_char,
+                legacy: bool,
+                other_account: *const c_char,
+                other_marker: *const c_char,
+                unchanged: unsafe extern "C" fn(*const c_void) -> bool,
+                config: *const c_void,
+            ) -> i32;
+        }
+        unsafe extern "C" fn unchanged(ptr: *const c_void) -> bool {
+            // SAFETY: ds_keychain only calls back synchronously on the caller's thread.
+            unsafe { ptr.cast::<SavedConfig<'_>>().as_ref() }.is_some_and(SavedConfig::unchanged)
+        }
+        let marker = CString::new(target.marker.as_str()).map_err(|_| ERROR)?;
+        let other_account =
+            CString::new(companion.map_or("", |v| v.account.as_str())).map_err(|_| ERROR)?;
+        let other_marker =
+            CString::new(companion.map_or("", |v| v.marker.as_str())).map_err(|_| ERROR)?;
+        let account = CString::new(target.account.as_str()).map_err(|_| ERROR)?;
+        let key = CString::new(target.key.as_str()).map_err(|_| ERROR)?;
+        let name = CString::new(name).map_err(|_| ERROR)?;
+        let ptr = config.map_or(std::ptr::null(), |c| std::ptr::from_ref(c).cast());
+        // SAFETY: All borrowed strings and the config remain live until the call returns.
+        let status = unsafe {
+            ds_keychain(
+                op as i32,
+                account.as_ptr(),
+                key.as_ptr(),
+                name.as_ptr(),
+                marker.as_ptr(),
+                target.legacy,
+                other_account.as_ptr(),
+                other_marker.as_ptr(),
+                unchanged,
+                ptr,
+            )
+        };
+        Self::result(status)
+    }
+
+    #[cfg(any(test, not(feature = "smoke")))]
+    fn result(status: i32) -> Result<bool> {
+        match status {
+            0 => Ok(false),
+            1 => Ok(true),
+            -2 => Err("취소했습니다.".into()),
+            -3 => Err("비밀값은 1~4096바이트로 입력하세요.".into()),
+            -4 => Err("Mac 본인 인증을 사용할 수 없습니다. 변경하지 않았습니다.".into()),
+            -5 => Err("Mac 본인 인증에 실패했습니다. 변경하지 않았습니다.".into()),
+            -6 => Err(CHANGED.into()),
+            -7 => Err(COLLISION.into()),
+            -8 => Err(UNVERIFIED.into()),
+            _ => Err(ERROR.into()),
+        }
+    }
+
+    fn status(&self, target: &Address) -> Result<bool> {
+        #[cfg(any(test, feature = "smoke"))]
+        {
+            let _ = Operation::Status;
+            #[cfg(feature = "smoke")]
+            if let Some(dir) = std::env::var_os("DEVSWITCH_SMOKE_DIR") {
+                match fs::read_to_string(PathBuf::from(dir).join("mock-vault")).as_deref() {
+                    Ok("missing") => return Ok(false),
+                    Ok("unknown") => return Err(ERROR.into()),
+                    _ => {}
+                }
+            }
+            if self.denied {
+                return Err(ERROR.into());
+            }
+            match self.items.get(&target.identity()) {
+                Some((marker, _)) if marker == &target.marker => Ok(true),
+                Some(_) => Err(COLLISION.into()),
+                None => Ok(false),
+            }
+        }
+        #[cfg(not(any(test, feature = "smoke")))]
+        self.run(Operation::Status, target, None, "", None)
+    }
+    fn apply(
+        &mut self,
+        op: Operation,
+        target: &Address,
+        other: Option<&Address>,
+        name: &str,
+        config: &SavedConfig<'_>,
+    ) -> Result<()> {
+        #[cfg(any(test, feature = "smoke"))]
+        {
+            let _ = name;
+            let found = self.status(target)?;
+            if let Some(other) = other {
+                if !self.status(other)? {
+                    return Err(CHANGED.into());
+                }
+            }
+            if op != Operation::Add {
+                #[cfg(test)]
+                if let Some(error) = self.auth_error {
+                    Self::result(error)?;
+                }
+                #[cfg(feature = "smoke")]
+                if let Some(dir) = std::env::var_os("DEVSWITCH_SMOKE_DIR") {
+                    crate::smoke::mock_authorization(&PathBuf::from(dir))?;
+                }
+            }
+            if !config.unchanged() {
+                return Err(CHANGED.into());
+            }
+            let identity = target.identity();
+            match op {
+                Operation::Add | Operation::Migrate if !found => {
+                    #[cfg(test)]
+                    if self.add_unverified {
+                        return Err(UNVERIFIED.into());
+                    }
+                    self.items.insert(identity, (target.marker.clone(), 1));
+                }
+                Operation::Replace if found => self.items.get_mut(&identity).unwrap().1 += 1,
+                Operation::Remove | Operation::Retire => {
+                    self.items.remove(&identity);
+                }
+                _ => return Err(ERROR.into()),
+            }
+        }
+        #[cfg(not(any(test, feature = "smoke")))]
+        if self.run(op, target, other, name, Some(config))?
+            == matches!(op, Operation::Remove | Operation::Retire)
+        {
+            return Err(ERROR.into());
+        }
+        Ok(())
+    }
+
+    fn view(&self, id: &str, s: &Secret) -> Result<serde_json::Value> {
+        let mut v = serde_json::json!({"source":"keychain","key":s.key,"customAccount":s.account,"state":"empty","account":null});
+        if s.secret_ref != EMPTY {
+            let address = Address::new(id, s)?;
+            v["state"] = match self.status(&address) {
+                Ok(true) => "registered",
+                Ok(false) => "missing",
+                Err(_) => "unknown",
+            }
+            .into();
+            v["legacy"] = address.legacy.into();
+            v["label"] = address.label().into();
+            v["service"] = address.service().into();
+            v["account"] = address.account.into();
+            if let Some(old) = s.previous() {
+                v["previous"] = self.view(id, &old)?;
+            }
+        }
+        Ok(v)
+    }
+}
+
+pub(super) fn validate(set: &Set) -> Result<()> {
+    for (key, v) in set.variables()? {
+        match v {
+            Variable::Keychain(s) => {
+                if s.secret_ref == EMPTY {
+                    if s.format.is_some() || s.previous_ref.is_some() {
+                        return Err(ERROR.into());
+                    }
+                } else {
+                    Address::new(&set.id, s)?;
+                    if let Some(old) = s.previous() {
+                        if s.legacy() || s.secret_ref == old.secret_ref {
+                            return Err(ERROR.into());
+                        }
+                        Address::new(&set.id, &old)?;
+                    }
+                }
+            }
+            Variable::Plain { .. } => check_variable_name(key)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+// IPC는 이름과 선택 계정만 지정한다. 저장된 주소와 소유 참조는 Rust가 복원한다.
 pub(super) fn prepare(old: Option<&Set>, draft: &mut Option<Set>) -> Result<()> {
-    let mut refs: BTreeMap<_, _> = old.into_iter().flat_map(secrets).collect();
+    let mut refs: BTreeMap<_, _> = old
+        .into_iter()
+        .flat_map(secrets)
+        .map(|s| (s.key.as_str(), s))
+        .collect();
     if let Some(Set {
         data: Data::Environment { variables },
         ..
     }) = draft
     {
         for v in variables {
-            if let Variable::Keychain { key, secret_ref } = v {
-                if !secret_ref.is_empty() {
+            if let Variable::Keychain(s) = v {
+                if !s.secret_ref.is_empty() || s.format.is_some() || s.previous_ref.is_some() {
                     return Err("외부 Keychain 참조를 지정할 수 없습니다.".into());
                 }
-                *secret_ref = refs.remove(key.as_str()).unwrap_or(EMPTY).into();
+                s.secret_ref = EMPTY.into();
+                if let Some(saved) = refs.remove(s.key.as_str()) {
+                    if saved.secret_ref != EMPTY {
+                        if !saved.legacy() && s.account != saved.account {
+                            return Err("계정을 변경하려면 먼저 등록을 해제하세요.".into());
+                        }
+                        let account = s.account.take();
+                        *s = saved.clone();
+                        if saved.legacy() {
+                            s.account = account;
+                        }
+                    }
+                }
             }
         }
     }
-    if refs.values().any(|r| *r != EMPTY) {
+    if refs.values().any(|s| s.secret_ref != EMPTY) {
         return Err("삭제하거나 키를 바꾸기 전에 먼저 Keychain 등록을 해제하세요.".into());
     }
     Ok(())
 }
 
 impl<E: Environment> Session<E> {
+    #[cfg(feature = "smoke")]
+    pub fn seed_legacy_fixture(&mut self) -> Result<()> {
+        for set in &self.config.sets {
+            for s in secrets(set).filter(|s| s.legacy()) {
+                let addr = Address::new(&set.id, s)?;
+                self.vault.items.insert(addr.identity(), (addr.marker, 1));
+            }
+        }
+        Ok(())
+    }
     pub(super) fn view(&self, set: &Set) -> Result<serde_json::Value> {
         let Data::Environment { variables } = &set.data else {
             return Ok(serde_json::json!(set.data));
         };
         let mut visible = Vec::new();
         for v in variables {
-            match v {
+            visible.push(match v {
                 Variable::Plain { key, .. } => {
-                    visible.push(serde_json::json!({"source":"plain","key":key,"redacted":true}));
+                    serde_json::json!({"source":"plain","key":key,"redacted":true})
                 }
                 Variable::KeepPlain { .. } => return Err("일반 변수 값이 없습니다.".into()),
-                Variable::Keychain { key, secret_ref } => {
-                    let mut lookup = None;
-                    let state = if secret_ref == EMPTY {
-                        "empty"
-                    } else {
-                        let address = account(&set.id, key, secret_ref)?;
-                        match self.vault.status(&address, key) {
-                            Ok(true) => {
-                                lookup = Some(address);
-                                "registered"
-                            }
-                            Ok(false) => "missing",
-                            Err(_) => "unknown",
-                        }
-                    };
-                    visible.push(serde_json::json!({"source":"keychain","key":key,"state":state,"account":lookup}));
-                }
-            }
+                Variable::Keychain(s) => self.vault.view(&set.id, s)?,
+            });
         }
         Ok(serde_json::json!({"kind":"environment","variables":visible}))
     }
 
-    fn save_ref(&mut self, id: &str, key: &str, value: &str) -> Result<()> {
+    fn save_secret(&mut self, id: &str, secret: Secret) -> Result<()> {
         self.check_config()?;
         let mut next = self.config.clone();
         let set = next.sets.iter_mut().find(|s| s.id == id).ok_or(ERROR)?;
         let Data::Environment { variables } = &mut set.data else {
             return Err(ERROR.into());
         };
-        let reference = variables
+        let var = variables
             .iter_mut()
-            .find_map(|v| match v {
-                Variable::Keychain { key: k, secret_ref } if k == key => Some(secret_ref),
-                _ => None,
-            })
+            .find(|v| matches!(v,Variable::Keychain(s) if s.key==secret.key))
             .ok_or(ERROR)?;
-        *reference = value.into();
+        *var = Variable::Keychain(secret);
+        validate(set)?;
         next.store(&self.path.join("config.json"))?;
         self.config = next;
-        Ok(())
+        self.check_config()
     }
 
     pub fn secret(&mut self, id: &str, key: &str, op: Operation) -> Result<()> {
@@ -306,35 +443,93 @@ impl<E: Environment> Session<E> {
             return Err("먼저 세트를 꺼주세요.".into());
         }
         let name = set.name.clone();
-        let mut reference = secrets(set)
-            .find(|(k, _)| *k == key)
-            .ok_or(ERROR)?
-            .1
-            .to_owned();
-        let fresh = reference == EMPTY;
-        if fresh {
-            if op != Operation::Add {
-                return Err(ERROR.into());
-            }
-            // Persist the address first: even a crash after SecItemAdd cannot orphan it.
-            reference = Uuid::new_v4().to_string();
-            self.save_ref(id, key, &reference)?;
+        let saved = secrets(set).find(|s| s.key == key).ok_or(ERROR)?.clone();
+        let mut current = saved.clone();
+        let fresh = saved.secret_ref == EMPTY;
+        let migrate = op == Operation::Migrate;
+        if fresh && op != Operation::Add
+            || op == Operation::Add && (saved.legacy() || saved.previous_ref.is_some())
+            || migrate && !saved.legacy() && saved.previous_ref.is_none()
+        {
+            return Err(ERROR.into());
         }
-        let address = account(id, key, &reference)?;
-        let saved = SavedConfig {
+        let intent = fresh || migrate && saved.legacy();
+        if intent {
+            if migrate {
+                current.previous_ref = Some(saved.secret_ref.clone());
+            }
+            current.secret_ref = Uuid::new_v4().to_string();
+            current.format = Some(SecretFormat::Named);
+        }
+        let active = Address::new(id, &current)?;
+        let old = current
+            .previous()
+            .map(|item| Address::new(id, &item))
+            .transpose()?;
+        let (target, other) = match op {
+            Operation::Retire => (old.as_ref().ok_or(ERROR)?, Some(&active)),
+            Operation::Migrate => (&active, Some(old.as_ref().ok_or(ERROR)?)),
+            _ => (&active, None),
+        };
+        if let Some(other) = other {
+            if !self.vault.status(other)? {
+                return Err(CHANGED.into());
+            }
+        }
+        if matches!(op, Operation::Add | Operation::Migrate) {
+            for set in &self.config.sets {
+                for entry in
+                    secrets(set).filter(|s| s.secret_ref != EMPTY && (set.id != id || s.key != key))
+                {
+                    for item in std::iter::once(entry).chain(entry.previous().as_ref()) {
+                        let reserved = Address::new(&set.id, item)?;
+                        if reserved.service() == target.service()
+                            && reserved.account == target.account
+                        {
+                            return Err(COLLISION.into());
+                        }
+                    }
+                }
+            }
+        }
+        if intent {
+            if self.vault.status(target)? {
+                return Err(COLLISION.into());
+            }
+            // SecItemAdd 직후 중단돼도 두 항목을 추적한다. 확인된 부재에서만 되돌린다.
+            self.save_secret(id, current.clone())?;
+        }
+        let guard = SavedConfig {
             path: &self.path.join("config.json"),
             expected: &self.config,
         };
-        if let Err(error) = self.vault.apply(op, &address, key, &name, &saved) {
-            // If creation failed ambiguously, retain the address unless absence is confirmed.
-            if fresh && self.vault.status(&address, key) == Ok(false) {
-                self.save_ref(id, key, EMPTY)?;
+        if let Err(e) = self.vault.apply(op, target, other, &name, &guard) {
+            if intent
+                && e != UNVERIFIED
+                && (e == COLLISION || self.vault.status(target) == Ok(false))
+            {
+                self.save_secret(id, saved)?;
             }
-            return Err(error);
+            return Err(e);
         }
-        if op == Operation::Remove {
-            self.save_ref(id, key, EMPTY)?;
+        if !guard.unchanged() {
+            return Err(CHANGED.into());
         }
-        Ok(())
+        match op {
+            Operation::Remove => {
+                current = current.previous().unwrap_or_else(|| Secret {
+                    secret_ref: EMPTY.into(),
+                    format: None,
+                    ..current
+                });
+                self.save_secret(id, current)
+            }
+            Operation::Retire => {
+                current.previous_ref = None;
+                self.save_secret(id, current)
+            }
+            _ if self.vault.status(target)? => Ok(()),
+            _ => Err(ERROR.into()),
+        }
     }
 }

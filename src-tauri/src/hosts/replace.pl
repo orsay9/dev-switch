@@ -105,7 +105,9 @@ sub replace_block {
     my $copy="$tmp/hosts";
     system('/bin/cp','-p',$file,$copy)==0 or die;
     die unless read_bytes($copy) eq $old && metadata($copy) eq $meta;
-    rename($copy,"$vault/previous") or die;
+    # Never replace a backup left by another operation.
+    link($copy,"$vault/previous") or die;
+    unlink($copy) or die;
     system('/bin/cp','-p',$file,$copy)==0 or die;
     open my $out,'>',$copy or die;
     print $out $new or die;
@@ -131,7 +133,7 @@ while (defined(my $line=<$peer>)) {
     if ($line eq "ping\n") { print $peer "R" or last; next; }
     if ($line eq "permissions\n") {
         my $digest=eval { sha256(metadata($file)) };
-        print $peer (defined($digest) ? "Y".$digest : "N") or last;
+        print $peer (defined($digest) ? "Y".pack("N",$$).$digest : "N") or last;
         next;
     }
     if ($line =~ /\Averify ([a-f0-9]{64}) ([a-f0-9]{64}|legacy)\n\z/) {
@@ -139,6 +141,7 @@ while (defined(my $line=<$peer>)) {
         print $peer ($ok ? "Y" : "N") or last;
         next;
     }
+    last unless $line =~ s/^([0-9]{1,10}) // && $1 == $$;
     last unless length($line)<=65700 &&
         $line =~ /\A([a-f0-9]{64}) ([a-f0-9]{64}) ([0-9]{1,8}) ([0-9]{1,8}) ([a-f0-9]*)\n\z/;
     my @request=($1,$2,$3,$4,$5);
