@@ -381,6 +381,16 @@ main svg {
 aside nav { margin-bottom: 12px; }
 
 .dashboard > * { flex-shrink: 0; }
+.set-search { margin-top: 16px; width: 100%; padding: 10px 12px; }
+.restore-on-quit:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 14px;
+  align-self: flex-start;
+  cursor: pointer;
+}
+.restore-on-quit input { margin: 0; accent-color: var(--green); }
 .dash-title, .list-heading { justify-content: space-between; }
 .dash-title h1 { margin: 0; font-size: 24px; letter-spacing: -.8px; }
 .dash-title { margin-bottom: 20px; }

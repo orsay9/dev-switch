@@ -35,6 +35,12 @@ struct Record {
 }
 type Journal = BTreeMap<String, BTreeMap<String, Record>>;
 
+#[derive(Debug)]
+pub enum QuitFailure {
+    Vip(String),
+    Restore(String),
+}
+
 pub struct Session<E> {
     choice: Option<(String, replacement::Choice)>,
     selected_profile: Option<String>,
@@ -352,6 +358,68 @@ impl<E: Environment> Session<E> {
             });
         }
         result
+    }
+
+    pub fn prepare_quit(&mut self, acknowledge_vip: bool) -> std::result::Result<(), QuitFailure> {
+        if !acknowledge_vip {
+            self.check_vips(false).map_err(QuitFailure::Vip)?;
+        }
+        self.restore_on_quit().map_err(QuitFailure::Restore)
+    }
+
+    fn restore_on_quit(&mut self) -> Result<()> {
+        let mut hosts = std::collections::BTreeSet::new();
+        let mut variables = Vec::new();
+        for set in self.config.sets.iter().filter(|s| s.restore_on_quit) {
+            match set.data {
+                Data::Hosts { .. } => {
+                    hosts.insert(set.id.clone());
+                }
+                Data::Environment { .. } if !set.locked() => variables.push(set.id.clone()),
+                _ => return Err("종료 시 복원 대상을 확인하세요.".into()),
+            }
+        }
+        if hosts.is_empty() && variables.is_empty() {
+            return Ok(());
+        }
+        self.check_config()?;
+        if let Some(record) = self.interrupted()? {
+            if hosts.iter().chain(&variables).any(|id| record.affects(id)) {
+                return Err("선택한 세트의 중단된 전환을 먼저 확인하세요.".into());
+            }
+        }
+        self.choice = None;
+        let mut errors = Vec::new();
+        if !hosts.is_empty() {
+            match self.hosts.release(&self.config, &hosts) {
+                Ok(()) => {
+                    for id in &hosts {
+                        self.owned.remove(id);
+                        self.errors.remove(id);
+                    }
+                }
+                Err(reason) => errors.push(format!("Hosts · {reason}")),
+            }
+        }
+        if !variables.is_empty() {
+            if let Err(reason) = self.check_journal() {
+                errors.push(reason);
+            } else {
+                for id in variables {
+                    if self.journal.contains_key(&id) {
+                        if let Err(reason) = self.switch(&id, false) {
+                            errors
+                                .push(format!("{} · {reason}", self.set_label(&id).unwrap_or(id)));
+                        }
+                    }
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(" · "))
+        }
     }
 
     pub fn disable_all(&mut self) -> Result<()> {

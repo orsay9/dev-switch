@@ -394,6 +394,7 @@ mod tests {
         s.edit(
             "".into(),
             Some(Set {
+                restore_on_quit: false,
                 id: "a".into(),
                 name: "A".into(),
                 data: Data::Hosts {

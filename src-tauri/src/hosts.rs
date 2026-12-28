@@ -85,6 +85,12 @@ impl Batch {
     }
 }
 
+enum Update<'a> {
+    Switch(Option<(&'a str, bool)>),
+    Batch(&'a Batch),
+    Release(&'a BTreeSet<String>),
+}
+
 pub struct Hosts {
     pub auth: Authorization,
     path: PathBuf,
@@ -310,7 +316,11 @@ impl Hosts {
         })
     }
     pub fn change(&self, config: &Config, request: Option<(&str, bool)>) -> Result<()> {
-        self.update(config, request, None)
+        self.update(config, Update::Switch(request))
+    }
+
+    pub fn release(&self, config: &Config, ids: &BTreeSet<String>) -> Result<()> {
+        self.update(config, Update::Release(ids))
     }
 
     pub fn batch(&self, config: &Config, wanted: &[String], release: &[String]) -> Result<Batch> {
@@ -358,7 +368,7 @@ impl Hosts {
     }
 
     pub fn commit_batch(&self, config: &Config, batch: &Batch) -> Result<()> {
-        self.update(config, None, Some(batch))
+        self.update(config, Update::Batch(batch))
     }
 
     pub fn replace(&self, config: &Config, id: &str, off: &[String], hash: &str) -> Result<()> {
@@ -370,34 +380,35 @@ impl Hosts {
     }
 
     // 해제와 적용을 한 번의 관리 구간 교체로 처리한다.
-    fn update(
-        &self,
-        config: &Config,
-        request: Option<(&str, bool)>,
-        replacement: Option<&Batch>,
-    ) -> Result<()> {
+    fn update(&self, config: &Config, request: Update<'_>) -> Result<()> {
         let (state, before) = self.inspect()?;
         let current = state.observed(&before).clone();
         let (mut range, _) = current.locate(config, &before)?;
         let mut next = current.clone();
-        if let Some(batch) = replacement {
-            if state.verify
-                || state.pending.is_some()
-                || digest(&before) != batch.hash
-                || current.ids != batch.before
-            {
-                return Err("Hosts 상태가 바뀌었습니다. 다시 확인하세요.".into());
+        match request {
+            Update::Batch(batch) => {
+                if state.verify
+                    || state.pending.is_some()
+                    || digest(&before) != batch.hash
+                    || current.ids != batch.before
+                {
+                    return Err("Hosts 상태가 바뀌었습니다. 다시 확인하세요.".into());
+                }
+                next.ids.clone_from(&batch.after);
             }
-            next.ids.clone_from(&batch.after);
-        } else {
-            match request {
-                Some((id, true)) => {
-                    next.ids.insert(id.into());
+            Update::Switch(Some((id, true))) => {
+                next.ids.insert(id.into());
+            }
+            Update::Switch(Some((id, false))) => {
+                next.ids.remove(id);
+            }
+            Update::Switch(None) => next.ids.clear(),
+            Update::Release(ids) => {
+                // 교체 후 응답 유실 시 선택한 ID가 이미 없어도 권한과 백업 확인을 끝낸다.
+                if !state.verify && state.pending.is_none() && current.ids.is_disjoint(ids) {
+                    return Ok(());
                 }
-                Some((id, false)) => {
-                    next.ids.remove(id);
-                }
-                None => next.ids.clear(),
+                next.ids.retain(|id| !ids.contains(id));
             }
         }
         if next.ids.is_empty() {

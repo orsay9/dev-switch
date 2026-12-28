@@ -85,6 +85,7 @@ pub fn run() -> Check<()> {
         .local_addr()?
         .port();
     let set = Set {
+        restore_on_quit: false,
         id: "probe".into(),
         name: "probe".into(),
         data: crate::config::Data::Proxy {

@@ -345,6 +345,7 @@ mod tests {
         let d = dir.path();
         let mut m = Manager::default();
         let rule = |id: &str, ip: &str| Set {
+            restore_on_quit: false,
             id: id.into(),
             name: id.into(),
             data: Data::Proxy {
@@ -409,6 +410,7 @@ mod tests {
             "224.0.0.2",
         ] {
             let set = Set {
+                restore_on_quit: false,
                 id: "test".into(),
                 name: "test".into(),
                 data: Data::Proxy {

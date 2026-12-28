@@ -133,13 +133,13 @@ export type ProfileActions = {
 
 export function profileList(
   rows: Row[], { profiles, change, selectedProfile, switchProfile }: ProfileActions,
-  manager?: { ordering: boolean; toggle: () => void },
+  manager?: { searching: boolean; ordering: boolean; toggle: () => void },
 ) {
   const box = element("div", "", "profiles");
   if (manager) {
     const heading = element("div", "", "list-heading");
     const tools = element("div", "", "profile-tools");
-    if (profiles.length > 1 || manager.ordering)
+    if (!manager.searching && (profiles.length > 1 || manager.ordering))
       tools.append(button(manager.ordering ? "완료" : "순서 변경", manager.toggle, "profile-reorder"));
     if (!manager.ordering)
       tools.append(button("＋ 새 프로필", () => editProfile(rows, change), "new-profile"));

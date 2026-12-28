@@ -278,34 +278,66 @@ async fn quit(
     state: State<'_, Shared>,
     acknowledge_vip: Option<bool>,
 ) -> Result<()> {
+    match try_quit(app.clone(), state, acknowledge_vip == Some(true)).await? {
+        None => Ok(()),
+        Some(issue) => Err(report_quit_failure(app, issue, false)),
+    }
+}
+
+async fn try_quit(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    acknowledge_vip: bool,
+) -> Result<Option<session::QuitFailure>> {
     let mut guard = Arc::clone(state.inner())
         .try_lock_owned()
         .map_err(|_| BUSY)?;
     tauri::async_runtime::spawn_blocking(move || {
         if let Ok(ws) = guard.as_mut() {
-            if let Err(reason) = ws.session.check_vips(false) {
-                if acknowledge_vip != Some(true) {
-                    let _ = app.emit("changed", ());
-                    return Err(format!("VIP_PENDING {reason}"));
-                }
+            if let Err(issue) = ws.session.prepare_quit(acknowledge_vip) {
+                return Some(issue);
             }
         }
         *guard = Err("종료 중입니다.".into());
         app.exit(0);
-        Ok(())
+        None
     })
     .await
-    .map_err(|_| WORKER_ERROR)?
+    .map_err(|_| WORKER_ERROR.into())
 }
 
 // 사용자 종료(⌘Q 등)도 트레이와 같은 검사 후에만 프로그램 종료를 요청한다.
 fn request_quit(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        if let Err(reason) = quit(app.clone(), app.state::<Shared>(), None).await {
-            let _ = manage(app.clone());
-            let _ = app.emit_to("manager", "quit-warning", reason);
+        match try_quit(app.clone(), app.state::<Shared>(), false).await {
+            Ok(Some(issue)) => {
+                report_quit_failure(app, issue, true);
+            }
+            Err(reason) => show_quit_warning(app, &reason),
+            Ok(None) => {}
         }
     });
+}
+
+fn report_quit_failure(app: AppHandle, issue: session::QuitFailure, system: bool) -> String {
+    let _ = app.emit("changed", ());
+    let (reason, show_manager) = match issue {
+        session::QuitFailure::Vip(reason) => (format!("VIP_PENDING {reason}"), system),
+        // 관리자 인증 중 메뉴가 닫혀도 복원 실패 안내를 볼 수 있게 한다.
+        session::QuitFailure::Restore(reason) => (
+            format!("종료 보류 · {reason} · 설정 관리에서 확인 후 다시 종료하세요."),
+            true,
+        ),
+    };
+    if show_manager {
+        show_quit_warning(app, &reason);
+    }
+    reason
+}
+
+fn show_quit_warning(app: AppHandle, reason: &str) {
+    let _ = manage(app.clone());
+    let _ = app.emit_to("manager", "quit-warning", reason);
 }
 
 fn main() {
