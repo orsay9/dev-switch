@@ -5,6 +5,7 @@ import { addSecret } from "./keychain";
 import { importDotenv, type Imported } from "./dotenv";
 
 type Actions = {
+  defaultAccount: string;
   output: HTMLOutputElement;
   perform: Perform;
   change: Change;
@@ -101,7 +102,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
   const vars = element("div", "", "vars");
   const plainRows = new WeakMap<Element, ReturnType<typeof plainRow>["read"]>();
   function addSecretTo(list: HTMLElement, v?: Secret) {
-    const update = addSecret(list, copying ? undefined : row?.id, v, draft, output, perform);
+    const update = addSecret(list, copying ? undefined : row?.id, v, draft, output, perform, handlers.defaultAccount);
     if (v && !copying) secretRows.set(v.key, update);
   }
   function addVar(v?: Variable | Imported) {
@@ -128,7 +129,7 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
       fields.replaceChildren(element("h3", "원본 VIP 또는 도메인 · 포트"), source,
         element("h3", "연결할 물리 IP · 포트"), destination);
     } else if (kind.value === "keychain") {
-      help.textContent = "키 이름을 저장한 뒤 ‘등록…’을 누르세요. 교체와 등록 해제에는 본인 인증이 필요하며, 해제하면 Keychain에서도 삭제됩니다.";
+      help.textContent = "기본 계정은 Mac 계정 이름입니다. 키별로 계정을 변경하고 저장한 뒤 ‘등록…’을 누르세요. 교체와 등록 해제에는 본인 인증이 필요하며, 해제하면 Keychain에서도 삭제됩니다.";
       const list = row ? vars : keys;
       if (!list.children.length) addSecretTo(list);
       fields.replaceChildren(list, button("＋ 비밀키 추가", () => {
@@ -159,8 +160,10 @@ function buildForm(article: HTMLElement, row: Row | undefined, handlers: Actions
     const variables = Array.from(
       (kind.value === "keychain" && !row ? keys : vars).querySelectorAll(".pair"),
       (pair) => {
-        if (pair.classList.contains("secret"))
-          return { source: "keychain", key: pair.querySelector("input")!.value, secretRef: "" };
+        if (pair.classList.contains("secret")) {
+          const account = pair.querySelector<HTMLInputElement>(".account:not([readonly])");
+          return { source: "keychain", key: pair.querySelector("input")!.value, secretRef: "", account: account?.value };
+        }
         return plainRows.get(pair)!();
       },
     ).filter(variable => variable !== undefined);

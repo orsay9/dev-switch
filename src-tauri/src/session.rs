@@ -60,12 +60,10 @@ pub struct Session<E> {
 impl<E: Environment> Session<E> {
     pub fn configure_zsh(&self, home: &std::path::Path, enable: bool) -> Result<()> {
         if enable {
-            if self.migration_notice.is_some()
-                && zsh::status(&self.path, home)? != zsh::LinkState::Installing
-            {
-                return Err(
-                    "기존 연동을 해제하고 앱을 재시작해 이전을 완료한 뒤 다시 연동하세요.".into(),
-                );
+            if let Some(notice) = &self.migration_notice {
+                if zsh::status(&self.path, home)? != zsh::LinkState::Installing {
+                    return Err(notice.clone());
+                }
             }
             self.check_config()?;
             self.check_journal()?;
@@ -108,6 +106,7 @@ impl<E: Environment> Session<E> {
                 .map_err(|_| "설정 폴더 접근 제한 실패")?;
         }
         let lock = File::options()
+            .read(true)
             .write(true)
             .mode(0o600)
             .create(true)
@@ -283,7 +282,10 @@ impl<E: Environment> Session<E> {
         self.check_config()?;
         next.store(&self.path.join("config.json"))?;
         self.config = next;
-        self.errors.remove(&id);
+        // 활성 세트의 이름만 바꿔도 아직 해결하지 못한 복원 경고는 유지한다.
+        if !self.journal.contains_key(&id) && self.hosts.ids().is_ok_and(|ids| !ids.contains(&id)) {
+            self.errors.remove(&id);
+        }
         Ok(())
     }
 
@@ -306,10 +308,36 @@ impl<E: Environment> Session<E> {
 
     pub fn switch(&mut self, id: &str, target: bool) -> Result<()> {
         let result = self.switch_set(id, target);
-        if result.is_ok() {
-            self.owned.remove(id);
+        // 두 창에서 같은 켜기 요청이 와도 프로필이 켠 세트의 소유권은 유지한다.
+        if !target {
+            if result.is_ok() {
+                self.owned.remove(id);
+            } else if self.owned.contains(id) {
+                self.reconcile_owned();
+            }
         }
         result
+    }
+
+    // 일부만 복원됐다면 기록이 남은 세트만 다음 프로필의 해제 대상에 포함한다.
+    // 수동으로 켠 세트는 추가하지 않고 Hosts 기록을 읽을 수 없으면 판단을 보류한다.
+    fn reconcile_owned(&mut self) {
+        let hosts = self.hosts.ids().ok();
+        self.owned.retain(|id| {
+            self.journal.contains_key(id)
+                || hosts.as_ref().map_or_else(
+                    || {
+                        self.config
+                            .sets
+                            .iter()
+                            .any(|s| s.id == *id && matches!(s.data, Data::Hosts { .. }))
+                    },
+                    |ids| ids.contains(id),
+                )
+        });
+        if self.owned.is_empty() {
+            self.selected_profile = None;
+        }
     }
 
     fn switch_set(&mut self, id: &str, target: bool) -> Result<()> {
@@ -398,7 +426,12 @@ impl<E: Environment> Session<E> {
                         self.errors.remove(id);
                     }
                 }
-                Err(reason) => errors.push(format!("Hosts · {reason}")),
+                Err(reason) => {
+                    for id in &hosts {
+                        self.errors.insert(id.clone(), reason.clone());
+                    }
+                    errors.push(format!("Hosts · {reason}"));
+                }
             }
         }
         if !variables.is_empty() {
@@ -418,13 +451,12 @@ impl<E: Environment> Session<E> {
         if errors.is_empty() {
             Ok(())
         } else {
+            self.reconcile_owned();
             Err(errors.join(" · "))
         }
     }
 
     pub fn disable_all(&mut self) -> Result<()> {
-        self.owned.clear();
-        self.selected_profile = None;
         self.choice = None;
         let ids: Vec<_> = self.journal.keys().cloned().collect();
         let proxy_error = self.check_vips(true).err();
@@ -467,6 +499,7 @@ impl<E: Environment> Session<E> {
         if failed > 0 {
             global_errors.push(format!("{failed}개 세트 확인 필요"));
         }
+        self.reconcile_owned();
         if global_errors.is_empty() {
             Ok(())
         } else {

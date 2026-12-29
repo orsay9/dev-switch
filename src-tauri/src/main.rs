@@ -25,17 +25,25 @@ const WORKER_ERROR: &str = "작업 중 오류가 발생했습니다. 앱을 다�
 const BUSY: &str = "다른 작업이 진행 중입니다. 다시 시도하세요.";
 
 #[tauri::command]
-async fn snapshot(app: AppHandle, state: State<'_, Shared>) -> Result<session::Snapshot> {
+async fn snapshot(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, Shared>,
+) -> Result<session::Snapshot> {
     // 오래 걸리는 인증 뒤에 창별 조회를 쌓지 않는다.
     let guard = Arc::clone(state.inner())
         .try_lock_owned()
         .map_err(|_| "SESSION_BUSY")?;
     let handle = app.clone();
+    let manager = window.label() == "manager";
     tauri::async_runtime::spawn_blocking(move || {
-        let result = guard
+        let mut result = guard
             .as_ref()
             .map_err(Clone::clone)
             .and_then(|ws| ws.session.snapshot(&ws.home));
+        if let Ok(snapshot) = &mut result {
+            snapshot.default_account = manager.then(session::secrets::default_account);
+        }
         // 잠금을 놓기 전에 표시 요청만 순서대로 보낸다. AppKit 작업은 기다리지 않는다.
         tray::update(&handle, result.as_ref().ok());
         result
@@ -192,6 +200,7 @@ async fn secret(
     id: String,
     key: String,
     op: session::secrets::Operation,
+    migration_account: Option<String>,
 ) -> Result<()> {
     if window.label() != "manager" {
         return Err("설정 관리에서만 가능합니다.".into());
@@ -202,7 +211,7 @@ async fn secret(
         .map_err(|_| BUSY)?;
     let result = tauri::async_runtime::spawn_blocking(move || {
         let ws = guard.as_mut().map_err(|e| e.clone())?;
-        ws.session.secret(&id, &key, op)
+        ws.session.change_secret(&id, &key, op, migration_account)
     })
     .await
     .map_err(|_| WORKER_ERROR)?;

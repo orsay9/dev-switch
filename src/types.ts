@@ -41,6 +41,7 @@ export type Perform = (run: () => Promise<void>, success: string, after?: () => 
 
 export type Profile = { id: string; name: string; setIds: string[]; color: string | null };
 export type Snapshot = {
+  defaultAccount?: string;
   dataFolder: string;
   migrationNotice?: string;
   selectedProfile: string | null;

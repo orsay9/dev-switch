@@ -42,7 +42,12 @@ let unstarted = false;
 let legacyLink = false;
 let linkError = "";
 let dataFolder = "";
+let defaultAccount = "";
 let migrationNotice = "";
+function pendingLinkMessage() {
+  if (unstarted) return "실행 파일을 복사하기 전에 설치가 중단됐습니다. 설치를 취소한 뒤 다시 연동하세요.";
+  return migrationNotice || (retryLink ? "중단된 zsh 연동 작업을 설정 관리에서 확인하세요." : "");
+}
 function render() {
   if (manager) {
     document.querySelector("#home")!.setAttribute("aria-current", selected === undefined ? "page" : "false");
@@ -53,7 +58,7 @@ function render() {
     link.textContent = unstarted ? "구버전 설치 취소…" : retryLink ? (linked ? "zsh 해제 재시도…" : "zsh 설치 재시도…") : linked ? "새 zsh 탭 연동 해제…" : "새 zsh 탭 연동…";
     const issue = document.querySelector<HTMLElement>("#zsh-error")!;
     issue.hidden = !linkError && !retryLink && !migrationNotice;
-    issue.textContent = linkError || migrationNotice || (retryLink ? "중단된 연동 작업이 있습니다. 같은 작업을 다시 시도하세요." : "");
+    issue.textContent = linkError || pendingLinkMessage();
   }
   document.querySelector("#count")!.textContent =
     rows.filter((r) => r.enabled && !r.attention).length + "개 켜짐";
@@ -108,7 +113,7 @@ function render() {
     renderDashboard(article, rows, warnings, { ...profileActions, select, switchSet, dataFolder, migrationNotice, linked, retryLink, linkError });
   } else {
     renderEditor(article, rows.find(r => r.id === selected), {
-      change, switchSet, output, perform, render,
+      change, switchSet, output, perform, render, defaultAccount,
       saved(id) {
         selected = id;
         resetEditor();
@@ -136,6 +141,7 @@ async function refresh(): Promise<void> {
     const fresh = await invoke<Snapshot>("snapshot");
     if (seq !== generation) return;
     dataFolder = fresh.dataFolder;
+    defaultAccount = fresh.defaultAccount ?? "";
     migrationNotice = fresh.migrationNotice ?? "";
     setUnavailable(false);
     profiles = fresh.profiles;
@@ -157,7 +163,7 @@ async function refresh(): Promise<void> {
     retryLink = unstarted || fresh.zsh === "installing" || fresh.zsh === "removing";
     linked = legacyLink || fresh.zsh === "verified" || fresh.zsh === "removing";
     linkError = fresh.zshError ?? "";
-    const pendingLink = linkError || migrationNotice || (retryLink ? "중단된 zsh 연동을 설정 관리에서 확인하세요." : "");
+    const pendingLink = linkError || pendingLinkMessage();
     if (pendingLink) warnings.push(pendingLink);
     if (!manager) {
       journalWarning.textContent = [journalError, pendingLink].filter(Boolean).join(" · ");
@@ -310,7 +316,7 @@ if (manager) {
   document.querySelector("#zsh")!.addEventListener("click", () => {
     if (unstarted) {
       confirmAction("구버전에서 시작하지 못한 설치를 취소할까요? 시작 파일과 브리지가 변경되지 않았는지 확인하고 설치 대기 기록만 정리합니다.",
-        "설치 취소", () => change({ action: "zsh", target: false }, "앱을 재시작해 이전을 마치세요."));
+        "설치 취소", () => change({ action: "zsh", target: false }, migrationNotice ? "앱을 재시작해 이전을 마치세요." : "설치를 취소했습니다. 필요하면 다시 연동하세요."));
       return;
     }
     const target = !linked;
