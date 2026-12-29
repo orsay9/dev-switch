@@ -800,7 +800,7 @@ fn keychain_addresses_are_stable_until_unregistered_and_never_switch() {
     let address =
         |s: &Session<Fake>| s.rows().unwrap()[1]["data"]["variables"][0]["account"].clone();
     let original = address(&s);
-    assert_eq!(original, "DevSwitch");
+    assert_eq!(original, "devuser");
     assert_ne!(
         original,
         s.rows().unwrap()[2]["data"]["variables"][0]["account"]
@@ -1371,7 +1371,7 @@ fn duplicate_mixed_set_never_inherits_a_keychain_reference() {
     assert!(s
         .vault
         .items
-        .contains_key(&("COPY_TOKEN".into(), "DevSwitch".into())));
+        .contains_key(&("COPY_TOKEN".into(), "devuser".into())));
     s.secret("copy", "COPY_TOKEN", secrets::Operation::Remove)
         .unwrap();
     s.edit("copy".into(), None).unwrap();

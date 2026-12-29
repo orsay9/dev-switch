@@ -142,6 +142,45 @@ impl<E: Environment> Session<E> {
         Self::choose(&base,home,env).map_err(|reason|format!("{reason} · ~/Library/Application Support/ 아래 {OLD}/session 및 {NEW}/session 확인"))
     }
 
+    fn checked_lock(dir: &Path) -> Result<File> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("lock");
+        let valid = |m: &fs::Metadata| {
+            m.is_file() && m.nlink() == 1 && m.len() == 0 && m.uid() == unsafe { libc::geteuid() }
+        };
+        match fs::symlink_metadata(&path) {
+            Ok(m) if valid(&m) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(UNSAFE.into()),
+        }
+        let lock = Self::lock(dir)?;
+        let check = || {
+            let meta = lock.metadata().map_err(|_| UNSAFE)?;
+            let current = fs::symlink_metadata(&path).map_err(|_| UNSAFE)?;
+            if !valid(&meta)
+                || !valid(&current)
+                || meta.dev() != current.dev()
+                || meta.ino() != current.ino()
+            {
+                return Err(UNSAFE);
+            }
+            Ok(meta.mode() & 0o7777)
+        };
+        // v0.2.1은 umask 0002에서 빈 lock을 0664로 만들었다.
+        // 검증된 구 폴더에서 잠근 파일 자체만 제한하고 경로와 권한을 다시 확인한다.
+        let mode = check()?;
+        if legacy_dir(dir) && mode == 0o664 {
+            lock.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|_| UNSAFE)?;
+            if check()? != 0o600 {
+                return Err(UNSAFE.into());
+            }
+        } else if mode & 0o022 != 0 {
+            return Err(UNSAFE.into());
+        }
+        Ok(lock)
+    }
+
     fn choose(base: &Path, home: &Path, env: E) -> Result<Self> {
         let root = base.join(NEW);
         let old_root = base.join(OLD);
@@ -152,20 +191,7 @@ impl<E: Environment> Session<E> {
         }
         let has_old = directory(&old, true)?;
         let has_new = directory(&new, true)?;
-        for dir in [&new, &old] {
-            let lock = dir.join("lock");
-            if lock.is_symlink() {
-                return Err(UNSAFE.into());
-            }
-            if lock.try_exists().map_err(|_| UNSAFE)?
-                && !crate::config::read_state(&lock)
-                    .map_err(|_| UNSAFE)?
-                    .is_empty()
-            {
-                return Err(UNSAFE.into());
-            }
-        }
-        let old_lock = has_old.then(|| Self::lock(&old)).transpose()?;
+        let old_lock = has_old.then(|| Self::checked_lock(&old)).transpose()?;
         if !has_new && read_phase(&root)?.is_some() {
             return Err(CONFLICT.into());
         }
@@ -176,13 +202,20 @@ impl<E: Environment> Session<E> {
                 .create(&root)
                 .map_err(|_| UNSAFE)?;
         }
-        let new_lock = Self::lock(&new)?;
+        let new_lock = Self::checked_lock(&new)?;
         if has_old != directory(&old, true)? || !directory(&new, true)? {
             return Err(CONFLICT.into());
         }
-        let old_data = has_old && !contents(&old)?.is_empty();
-        let new_data = !contents(&new)?.is_empty();
         let record = read_phase(&root)?;
+        let old_files = if has_old { contents(&old)? } else { Vec::new() };
+        // 이전 완료 후 Finder가 만든 파일은 열거나 이동하지 않는다.
+        let metadata_only = record == Some(Phase::Complete)
+            && old_files == [".DS_Store"]
+            && fs::symlink_metadata(old.join(".DS_Store")).is_ok_and(|m| {
+                m.is_file() && m.nlink() == 1 && m.uid() == unsafe { libc::geteuid() }
+            });
+        let old_data = !old_files.is_empty() && !metadata_only;
+        let new_data = !contents(&new)?.is_empty();
         if old_data && new_data {
             return Err(CONFLICT.into());
         }
@@ -222,9 +255,18 @@ impl<E: Environment> Session<E> {
         let mut session = Self::load(old.clone(), env, old_lock.ok_or(UNSAFE)?)?;
         session._other_lock = Some(new_lock);
         if record.is_none() {
-            if !zsh::detached(&old, home).unwrap_or(false) {
-                session.migration_notice=Some("이전 보류 · 기존 위치를 사용합니다. 중단된 zsh 작업을 확인하고 연동 해제 후 앱을 재시작하세요. 이전 후 다시 연동할 수 있습니다.".into());
-                return Ok(session);
+            match zsh::detached(&old, home) {
+                Ok(true) => {}
+                Ok(false) => {
+                    session.migration_notice = Some("이전 보류 · 기존 위치를 사용합니다. 중단된 zsh 작업을 확인하고 연동 해제 후 앱을 재시작하세요. 이전 후 다시 연동할 수 있습니다.".into());
+                    return Ok(session);
+                }
+                Err(reason) => {
+                    session.migration_notice = Some(format!(
+                        "이전 보류 · 기존 위치를 사용합니다. {reason} 확인 후 앱을 재시작하세요."
+                    ));
+                    return Ok(session);
+                }
             }
             if fingerprint(&old).is_err() || !old.join("config.json").is_file() {
                 session.migration_notice=Some("이전 보류 · 기존 폴더의 VIP 표식, 설정 파일과 권한을 확인하고 앱을 재시작하세요.".into());
@@ -478,5 +520,119 @@ mod tests {
         assert!(fs::read_to_string(&rc).unwrap().contains(NEW));
         session.configure_zsh(home, false).unwrap();
         assert_eq!(fs::read(&rc).unwrap(), b"# user\n");
+    }
+
+    fn upgrade_with_active_set(home: &Path, mode: u32) -> Session<Fake> {
+        let (source, destination) = dirs(home);
+        let mut original = Session::open(source.clone(), Fake::default()).unwrap();
+        original
+            .edit(String::new(), Some(set("active", &[("REGION", "local")])))
+            .unwrap();
+        original.switch("active", true).unwrap();
+        let env = original.env.clone();
+        drop(original);
+        let lock = source.join("lock");
+        fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+        let inode = fs::metadata(lock).unwrap().ino();
+        let session = Session::open_app(&destination, home, env).unwrap();
+        assert_eq!(session.path, destination.join("session"));
+        let migrated = fs::metadata(session.path.join("lock")).unwrap();
+        assert_eq!(inode, migrated.ino());
+        assert_eq!(
+            migrated.mode() & 0o777,
+            if mode == 0o664 { 0o600 } else { mode }
+        );
+        session
+    }
+
+    #[test]
+    fn regression_finder_metadata_is_not_a_second_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let migrated = upgrade_with_active_set(home, 0o600);
+        let (old, root) = dirs(home);
+        let env = migrated.env.clone();
+        drop(migrated);
+        let metadata = old.join(".DS_Store");
+        fs::write(&metadata, b"finder").unwrap();
+        let mut reopened = Session::open_app(&root, home, env).unwrap();
+        reopened.disable_all().unwrap();
+        assert_eq!(reopened.env.read("REGION").unwrap(), None);
+        drop(reopened);
+        assert_eq!(fs::read(&metadata).unwrap(), b"finder");
+        let extra = old.join("config.json");
+        fs::write(&extra, b"conflict").unwrap();
+        assert!(Session::open_app(&root, home, Fake::default()).is_err());
+        fs::remove_file(&extra).unwrap();
+        let outside = home.join("outside");
+        fs::rename(&metadata, &outside).unwrap();
+        symlink(&outside, &metadata).unwrap();
+        assert!(Session::open_app(&root, home, Fake::default()).is_err());
+        assert_eq!(fs::read(outside).unwrap(), b"finder");
+    }
+
+    #[test]
+    fn regression_migration_preserves_readable_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let mut session = upgrade_with_active_set(home.path(), 0o644);
+        session.disable_all().unwrap();
+        assert!(session.journal.is_empty());
+        assert_eq!(session.env.read("REGION").unwrap(), None);
+    }
+
+    #[test]
+    fn regression_migration_restricts_group_writable_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let mut session = upgrade_with_active_set(home.path(), 0o664);
+        session.switch("active", false).unwrap();
+        assert!(session.journal.is_empty());
+        assert_eq!(session.env.read("REGION").unwrap(), None);
+    }
+
+    #[test]
+    fn lock_repair_rejects_links_nonempty_unsafe_and_busy_files() {
+        for case in 0..6 {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path();
+            let (old, root) = dirs(home);
+            let dir = if case == 5 { root.join("session") } else { old };
+            let hold = Session::open(dir.clone(), Fake::default()).unwrap();
+            let lock = dir.join("lock");
+            let other = home.join("other");
+            if case != 4 {
+                drop(hold);
+            }
+            match case {
+                0 => fs::hard_link(&lock, &other).unwrap(),
+                1 => {
+                    fs::rename(&lock, &other).unwrap();
+                    symlink(&other, &lock).unwrap();
+                }
+                2 => fs::write(&lock, b"data").unwrap(),
+                _ => {}
+            }
+            let mode = if case == 3 { 0o666 } else { 0o664 };
+            fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(Session::open_app(&root, home, Fake::default()).is_err());
+            assert_eq!(fs::metadata(&lock).unwrap().mode() & 0o777, mode);
+        }
+    }
+
+    #[test]
+    fn regression_unlinked_shell_reports_invalid_startup_file() {
+        let home = tempfile::tempdir().unwrap();
+        let (old, root) = dirs(home.path());
+        let rc = home.path().join(".zshrc");
+        let target = home.path().join("startup");
+        fs::write(&target, b"# local").unwrap();
+        symlink(&target, &rc).unwrap();
+        drop(Session::open(old.clone(), Fake::default()).unwrap());
+        let session = Session::open_app(&root, home.path(), Fake::default()).unwrap();
+        assert_eq!(session.path, old);
+        let cause = session.configure_zsh(home.path(), true).unwrap_err();
+        assert_eq!(session.migration_notice.as_ref(), Some(&cause));
+        assert!(cause.contains(".zshrc") && !cause.contains("연동 해제"));
+        assert_eq!(fs::read_link(rc).unwrap(), target);
+        assert_eq!(fs::read(target).unwrap(), b"# local");
     }
 }

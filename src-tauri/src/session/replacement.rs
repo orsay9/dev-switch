@@ -109,12 +109,15 @@ impl<E: Environment> Session<E> {
         fs::remove_file(self.pending_path()).map_err(|_| IO.into())
     }
 
-    pub fn acknowledge(&self, token: &str) -> Result<()> {
+    pub fn acknowledge(&mut self, token: &str) -> Result<()> {
         let record = self
             .interrupted()?
             .filter(|r| r.token == token)
             .ok_or(CHANGED)?;
-        self.finish(&record)
+        self.finish(&record)?;
+        self.choice = None;
+        self.reconcile_owned();
+        Ok(())
     }
 
     fn plan(&self, id: &str) -> Result<Plan> {
@@ -155,7 +158,7 @@ impl<E: Environment> Session<E> {
     pub fn activate(&mut self, id: &str) -> Result<Option<Proposal>> {
         self.choice = None;
         let plan = self.plan(id).inspect_err(|reason| {
-            if self.find(id).is_ok() {
+            if self.find(id).is_ok() && !self.journal.contains_key(id) {
                 self.errors.insert(id.into(), reason.clone());
             }
         })?;

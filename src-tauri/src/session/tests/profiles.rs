@@ -393,3 +393,151 @@ fn audit_manual_reactivation_after_failed_profile_restore() {
         );
     }
 }
+
+// 복원된 값과 전환 기록이 달라진 뒤에도 무관한 요청은 처리할 수 있어야 한다.
+fn interrupted_then_continue(retry_all: bool) {
+    let (_home, mut session) = fixture();
+    for (name, key) in [("alpha", "SRC"), ("beta", "DEST"), ("gamma", "OTHER")] {
+        session
+            .edit(String::new(), Some(set(name, &[(key, "active")])))
+            .unwrap();
+        session
+            .edit_profile("", Some(profile(&format!("group-{name}"), &[name])))
+            .unwrap();
+    }
+    session.switch_profile("group-alpha", true).unwrap();
+    let change = session.switch_profile("group-beta", true).unwrap().unwrap();
+    session.env.external_on_failure = Some("SRC".into());
+    session.env.fail = Some("DEST".into());
+    assert!(session.replace(change.token).is_err());
+    let notice = session.interrupted().unwrap().unwrap();
+    assert!(notice.affects("alpha") && notice.affects("beta"));
+    session.acknowledge(&notice.token).unwrap();
+    assert!(session.owned.is_empty() && session.journal.is_empty());
+    session.env.fail = None;
+    if retry_all {
+        session.disable_all().unwrap();
+    }
+    assert!(session
+        .switch_profile("group-gamma", true)
+        .unwrap()
+        .is_none());
+    assert_eq!(session.env.read("SRC").unwrap().as_deref(), Some("outside"));
+    assert_eq!(session.env.read("DEST").unwrap(), None);
+    assert_eq!(
+        session.env.read("OTHER").unwrap().as_deref(),
+        Some("active")
+    );
+}
+
+#[test]
+fn regression_acknowledged_switch_releases_orphaned_ownership() {
+    interrupted_then_continue(false);
+}
+
+#[test]
+fn regression_global_retry_preserves_external_edit() {
+    interrupted_then_continue(true);
+}
+
+fn active_pair() -> (tempfile::TempDir, Session<Fake>) {
+    let (home, mut session) = fixture();
+    let hosts = serde_json::from_value(serde_json::json!({
+        "id":"gateway","name":"Gateway","kind":"hosts","content":"127.0.0.1 gateway.test"
+    }))
+    .unwrap();
+    session.edit(String::new(), Some(hosts)).unwrap();
+    session
+        .edit_profile("", Some(profile("pair", &["dev", "gateway"])))
+        .unwrap();
+    session.switch_profile("pair", true).unwrap();
+    assert_eq!(session.owned.len(), 2);
+    (home, session)
+}
+
+#[test]
+fn regression_duplicate_on_keeps_profile_membership() {
+    let (home, mut session) = active_pair();
+    let file = home.path().join("mock-hosts");
+    let active = fs::read(&file).unwrap();
+    assert!(session.activate("gateway").unwrap().is_none());
+    assert_eq!(session.owned.len(), 2);
+    assert_eq!(active, fs::read(&file).unwrap());
+    session.switch_profile("pair", false).unwrap();
+    assert_eq!(fs::read(file).unwrap(), b"127.0.0.1 localhost");
+    assert!(session.journal.is_empty());
+}
+
+fn cancelled_release() -> (tempfile::TempDir, Session<Fake>) {
+    let (home, mut session) = active_pair();
+    session.hosts.auth = Default::default();
+    session.hosts.cancel = true;
+    assert!(session.disable_all().is_err());
+    assert_eq!(session.owned, HashSet::from(["gateway".into()]));
+    assert!(session.journal.is_empty());
+    assert_eq!(session.snapshot(home.path()).unwrap().counts(), (0, 1));
+    session.hosts.cancel = false;
+    (home, session)
+}
+
+#[test]
+fn regression_profile_plan_includes_cancelled_hosts() {
+    let (_home, mut session) = cancelled_release();
+    session
+        .edit_profile("", Some(profile("variables", &["dev"])))
+        .unwrap();
+    let plan = session.switch_profile("variables", true).unwrap().unwrap();
+    assert_eq!(plan.off, ["Gateway"]);
+    session.replace(plan.token).unwrap();
+    assert!(session.hosts.ids().unwrap().is_empty());
+    assert_eq!(session.owned, HashSet::from(["dev".into()]));
+}
+
+#[test]
+fn regression_second_disable_releases_remaining_hosts() {
+    let (home, mut session) = cancelled_release();
+    let writes = session.env.writes.get();
+    session.disable_all().unwrap();
+    assert_eq!(session.env.writes.get(), writes);
+    assert!(session.hosts.ids().unwrap().is_empty());
+    assert_eq!(session.snapshot(home.path()).unwrap().counts(), (0, 0));
+}
+
+fn transient_failure() -> (tempfile::TempDir, Session<Fake>) {
+    let (home, mut session) = fixture();
+    session
+        .edit(String::new(), Some(set("local", &[("REGION", "local")])))
+        .unwrap();
+    session
+        .edit_profile("", Some(profile("here", &["local"])))
+        .unwrap();
+    session.switch_profile("here", true).unwrap();
+    session.env.fail = Some("REGION".into());
+    assert!(session.disable_all().is_err());
+    session.env.fail = None;
+    (home, session)
+}
+
+#[test]
+fn regression_profile_plan_includes_failed_variable_release() {
+    let (_home, mut session) = transient_failure();
+    session
+        .edit_profile("", Some(profile("next", &["dev"])))
+        .unwrap();
+    let plan = session.switch_profile("next", true).unwrap().unwrap();
+    assert_eq!(plan.off, ["local"]);
+    session.replace(plan.token).unwrap();
+    assert_eq!(session.env.read("REGION").unwrap(), None);
+    assert!(session.journal.contains_key("dev"));
+}
+
+#[test]
+fn regression_warning_clears_after_successful_restore() {
+    let (home, mut session) = transient_failure();
+    let view = session.snapshot(home.path()).unwrap();
+    assert_eq!(view.counts(), (0, 1));
+    assert_eq!(view.rows[1]["enabled"], true);
+    assert_eq!(view.rows[1]["attention"], true);
+    session.switch("local", false).unwrap();
+    assert_eq!(session.snapshot(home.path()).unwrap().counts(), (0, 0));
+}

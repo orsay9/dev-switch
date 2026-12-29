@@ -134,7 +134,7 @@ int ds_keychain(int op, const char *accountBytes, const char *keyBytes, const ch
         if (op == 2 && !found) return -1;
         NSDictionary *other = nil, *companion = nil;
         NSData *secondMarker = nil;
-        if (op == 4 || op == 5) {
+        if (op == 4 || op == 5 || (op == 3 && (otherAccount[0] || otherMarker[0]))) {
             NSString *second = [NSString stringWithUTF8String:otherAccount];
             if (!validField(second)) return -1;
             other = address(key, second, !legacy);

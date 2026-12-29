@@ -68,11 +68,20 @@ pub(super) fn resolve_plain(source: Option<&Set>, draft: &mut Set) -> Result<()>
     Ok(())
 }
 
-const REGISTRATION_ACCOUNT: &str = "DevSwitch";
+pub fn default_account() -> String {
+    #[cfg(any(test, feature = "smoke"))]
+    {
+        "devuser".into()
+    }
+    #[cfg(not(any(test, feature = "smoke")))]
+    {
+        objc2_foundation::NSUserName().to_string()
+    }
+}
 const LEGACY: &str = "app.devswitch.demo.secret.v1";
 const UNVERIFIED: &str = "등록 후 Keychain을 확인하지 못했습니다. 참조를 유지했습니다. 접근 권한과 등록 상태를 확인하세요.";
 const COLLISION: &str =
-    "같은 주소의 Keychain 항목이 있습니다. 새로 등록하려면 다른 키 이름을 사용하세요.";
+    "같은 주소의 Keychain 항목이 있습니다. 새로 등록하려면 다른 키 이름이나 계정을 사용하세요.";
 struct Address {
     key: String,
     account: String,
@@ -234,6 +243,8 @@ impl Vault {
             #[cfg(feature = "smoke")]
             if let Some(dir) = std::env::var_os("DEVSWITCH_SMOKE_DIR") {
                 match fs::read_to_string(PathBuf::from(dir).join("mock-vault")).as_deref() {
+                    Ok("legacy-missing") if target.legacy => return Ok(false),
+                    Ok("legacy-unknown") if target.legacy => return Err(ERROR.into()),
                     Ok("missing") => return Ok(false),
                     Ok("unknown") => return Err(ERROR.into()),
                     _ => {}
@@ -307,8 +318,7 @@ impl Vault {
     }
 
     fn view(&self, id: &str, s: &Secret) -> Result<serde_json::Value> {
-        let mut v =
-            serde_json::json!({"source":"keychain","key":s.key,"state":"empty","account":null});
+        let mut v = serde_json::json!({"source":"keychain","key":s.key,"state":"empty","account":s.account});
         if s.secret_ref != EMPTY {
             let address = Address::new(id, s)?;
             v["state"] = match self.status(&address) {
@@ -323,7 +333,7 @@ impl Vault {
             if address.legacy || s.previous_ref.is_some() {
                 // 중단 후 재시도는 이미 저장한 새 주소를 그대로 사용한다.
                 v["migrationAccount"] = if address.legacy {
-                    REGISTRATION_ACCOUNT.into()
+                    default_account().into()
                 } else {
                     address.account.clone().into()
                 };
@@ -362,7 +372,7 @@ pub(super) fn validate(set: &Set) -> Result<()> {
     Ok(())
 }
 
-// IPC는 키 이름만 지정한다. 저장된 주소와 소유 참조는 Rust가 복원한다.
+// 미등록 키만 계정을 편집한다. 등록 시도 이후에는 주소와 참조를 함께 복원한다.
 pub(super) fn prepare(old: Option<&Set>, draft: &mut Option<Set>) -> Result<()> {
     let mut refs: BTreeMap<_, _> = old
         .into_iter()
@@ -376,18 +386,22 @@ pub(super) fn prepare(old: Option<&Set>, draft: &mut Option<Set>) -> Result<()> 
     {
         for v in variables {
             if let Variable::Keychain(s) = v {
-                if !s.secret_ref.is_empty()
-                    || s.format.is_some()
-                    || s.previous_ref.is_some()
-                    || s.account.is_some()
-                {
-                    return Err("계정과 Keychain 참조는 직접 지정할 수 없습니다.".into());
+                if !s.secret_ref.is_empty() || s.format.is_some() || s.previous_ref.is_some() {
+                    return Err("Keychain 참조는 직접 지정할 수 없습니다.".into());
                 }
                 if let Some(saved) = refs.remove(s.key.as_str()) {
-                    *s = saved.clone();
-                } else {
-                    s.secret_ref = EMPTY.into();
+                    if saved.secret_ref != EMPTY {
+                        if s.account.is_some() {
+                            return Err("등록한 계정은 변경할 수 없습니다.".into());
+                        }
+                        *s = saved.clone();
+                        continue;
+                    }
+                    if s.account.is_none() {
+                        s.account.clone_from(&saved.account);
+                    }
                 }
+                s.secret_ref = EMPTY.into();
             }
         }
     }
@@ -443,7 +457,18 @@ impl<E: Environment> Session<E> {
         self.check_config()
     }
 
+    #[cfg(test)]
     pub fn secret(&mut self, id: &str, key: &str, op: Operation) -> Result<()> {
+        self.change_secret(id, key, op, None)
+    }
+
+    pub fn change_secret(
+        &mut self,
+        id: &str,
+        key: &str,
+        op: Operation,
+        migration_account: Option<String>,
+    ) -> Result<()> {
         self.check_config()?;
         let set = self.find(id)?;
         if self.journal.contains_key(id) {
@@ -454,6 +479,9 @@ impl<E: Environment> Session<E> {
         let mut current = saved.clone();
         let fresh = saved.secret_ref == EMPTY;
         let migrate = op == Operation::Migrate;
+        if migration_account.is_some() && !(migrate && saved.legacy()) {
+            return Err(CHANGED.into());
+        }
         if fresh && op != Operation::Add
             || op == Operation::Add && (saved.legacy() || saved.previous_ref.is_some())
             || migrate && !saved.legacy() && saved.previous_ref.is_none()
@@ -467,7 +495,16 @@ impl<E: Environment> Session<E> {
             }
             current.secret_ref = Uuid::new_v4().to_string();
             current.format = Some(SecretFormat::Named);
-            current.account = Some(REGISTRATION_ACCOUNT.into());
+            let account = if migrate {
+                migration_account
+            } else {
+                saved.account.clone()
+            }
+            .unwrap_or_else(default_account);
+            if !crate::config::valid_metadata(&account) {
+                return Err("Keychain 계정을 입력하고 제어 문자를 제거하세요.".into());
+            }
+            current.account = Some(account);
         }
         let active = Address::new(id, &current)?;
         let old = current
@@ -477,6 +514,8 @@ impl<E: Environment> Session<E> {
         let (target, other) = match op {
             Operation::Retire => (old.as_ref().ok_or(ERROR)?, Some(&active)),
             Operation::Migrate => (&active, Some(old.as_ref().ok_or(ERROR)?)),
+            // 새 등록 해제는 이전 주소로 되돌아간다. 유지할 항목도 인증 전후에 검증한다.
+            Operation::Remove => (&active, old.as_ref()),
             _ => (&active, None),
         };
         if let Some(other) = other {
@@ -527,6 +566,7 @@ impl<E: Environment> Session<E> {
             Operation::Remove => {
                 current = current.previous().unwrap_or_else(|| Secret {
                     secret_ref: EMPTY.into(),
+                    account: None,
                     format: None,
                     ..current
                 });

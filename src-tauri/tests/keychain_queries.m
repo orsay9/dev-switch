@@ -140,6 +140,10 @@ static int transition(BOOL remove) {
                   : ds_keychain(4,expected.UTF8String,"test","Set A","DevSwitch:v2:mock",false,
                                 former.UTF8String,"DevSwitch:v1:test",unchanged,&configChanged);
 }
+static int rollback(void) {
+    return ds_keychain(3, expected.UTF8String, "test", "Set A", "DevSwitch:v2:mock", false,
+                       former.UTF8String, "DevSwitch:v1:test", unchanged, &configChanged);
+}
 static void testQueries(void) {
     expected = @"test";
     assert(!validField(@"  ") && !validField(@"a\nb") && validField(@"한글.X-y"));
@@ -263,7 +267,24 @@ static void testQueries(void) {
     assert(transition(YES)==0 && !retained && saved==created);
     assert(evaluations==before+6);
 
-    // A fresh registration from v0.2.4 uses the app account.
+    // A rollback must preserve the exact legacy item across authentication.
+    int priorWrites = writes;
+    assert(rollback() == -6 && saved == created);
+    retained = old;
+    externalEdit = ^{ retained = nil; };
+    assert(rollback() == -6 && saved == created);
+    retained = old;
+    externalEdit = ^{
+        NSMutableDictionary *copy = old.mutableCopy;
+        copy[K(kSecValuePersistentRef)] = [NSData data];
+        retained = copy;
+    };
+    assert(rollback() == -6 && saved == created && writes == priorWrites);
+    retained = old;
+    externalEdit = nil;
+    assert(rollback() == 0 && !saved && retained == old && writes == priorWrites + 1);
+
+    // Existing v0.2.4 addresses still work.
     saved = nil;
     former = nil;
     expected = @"DevSwitch";
