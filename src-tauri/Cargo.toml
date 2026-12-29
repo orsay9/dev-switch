@@ -1,6 +1,6 @@
 [package]
 name = "devswitch"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 
 [build-dependencies]
@@ -19,7 +19,6 @@ uuid = { version = "1", features = ["v4"] }
 
 [features]
 smoke = [
-    "dep:objc2-foundation",
     "objc2-app-kit/NSApplication", "objc2-app-kit/NSRunningApplication",
     "objc2-app-kit/NSEvent", "objc2-app-kit/NSGraphicsContext",
     "objc2-app-kit/NSStatusItem", "objc2-app-kit/NSStatusBarButton",
@@ -31,4 +30,4 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSWindow", "NSPanel", "NSResponder", "NSGraphics", "NSColor",
 ] }
-objc2-foundation = { version = "0.3", optional = true, default-features = false }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSPathUtilities", "NSString"] }

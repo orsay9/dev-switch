@@ -64,6 +64,7 @@ fn restart_restores_selected_only_even_after_auth_cancel() {
     assert_eq!(s.env.read("B").unwrap(), None);
     assert_eq!(s.env.read("C").unwrap().as_deref(), Some("other"));
     assert!(s.journal.contains_key("keep") && !s.journal.contains_key("dev"));
+    assert_eq!(s.snapshot(dir.path()).unwrap().counts(), (2, 2));
     s.hosts.cancel = false;
     s.hosts.requests.set(0);
     s.restore_on_quit().unwrap();

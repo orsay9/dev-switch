@@ -26,12 +26,12 @@ pub(super) fn saved_named(s: &mut Session<Fake>, mut set: Set, account: Option<&
 }
 
 #[test]
-fn keychain_new_addresses_use_devswitch_and_protect_collisions() {
+fn keychain_new_addresses_use_login_and_protect_collisions() {
     let (dir, mut s) = fixture();
     s.edit("".into(), Some(entry("one", "TEST", None))).unwrap();
     let path = dir.path().join("config.json");
     let before = fs::read(&path).unwrap();
-    let target = ("TEST".to_string(), "DevSwitch".to_string());
+    let target = ("TEST".to_string(), "devuser".to_string());
     s.vault.items.insert(target.clone(), ("foreign".into(), 42));
     let untouched = s.vault.items.clone();
     let error = s.secret("one", "TEST", Add).unwrap_err();
@@ -44,7 +44,7 @@ fn keychain_new_addresses_use_devswitch_and_protect_collisions() {
     let v = &s.rows().unwrap()[1]["data"]["variables"][0];
     assert_eq!(v["label"], "TEST");
     assert_eq!(v["service"], "TEST");
-    assert_eq!(v["account"], "DevSwitch");
+    assert_eq!(v["account"], "devuser");
     assert!(v.get("customAccount").is_none());
     let persisted = fs::read(&path).unwrap();
     let vault = std::mem::take(&mut s.vault);
@@ -57,12 +57,13 @@ fn keychain_new_addresses_use_devswitch_and_protect_collisions() {
 }
 
 #[test]
-fn keychain_edits_cannot_inject_accounts_or_retarget_saved_addresses() {
+fn keychain_edits_cannot_retarget_saved_addresses() {
     let (dir, mut s) = fixture();
-    assert!(s
-        .edit("".into(), Some(entry("new", "TEST", Some("override"))))
-        .is_err());
-    for (id, account) in [("default", None), ("custom", Some("x"))] {
+    for (id, account) in [
+        ("default", None),
+        ("custom", Some("x")),
+        ("v024", Some("DevSwitch")),
+    ] {
         saved_named(&mut s, entry(id, "TEST", None), account);
         s.secret(id, "TEST", Add).unwrap();
     }
@@ -76,7 +77,7 @@ fn keychain_edits_cannot_inject_accounts_or_retarget_saved_addresses() {
         )
         .is_err());
     assert_eq!(fs::read(&path).unwrap(), saved);
-    for id in ["default", "custom"] {
+    for id in ["default", "custom", "v024"] {
         let mut draft = entry(id, "TEST", None);
         draft.name = format!("rename {id}");
         s.edit(id.into(), Some(draft)).unwrap();
@@ -86,7 +87,11 @@ fn keychain_edits_cannot_inject_accounts_or_retarget_saved_addresses() {
     drop(s);
     let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
     s.vault = vault;
-    for (index, id, account) in [(1, "default", "TEST"), (2, "custom", "x")] {
+    for (index, id, account) in [
+        (1, "default", "TEST"),
+        (2, "custom", "x"),
+        (3, "v024", "DevSwitch"),
+    ] {
         let row = &s.rows().unwrap()[index]["data"]["variables"][0];
         assert_eq!(row["account"], account);
         assert_eq!(row["state"], "registered");
@@ -94,13 +99,13 @@ fn keychain_edits_cannot_inject_accounts_or_retarget_saved_addresses() {
         assert_eq!(s.vault.items[&("TEST".into(), account.into())].1, 2);
     }
     s.secret("custom", "TEST", Remove).unwrap();
-    assert_eq!(s.vault.items.len(), 1);
+    assert_eq!(s.vault.items.len(), 2);
     assert_eq!(s.vault.items[&("TEST".into(), "TEST".into())].1, 2);
     s.secret("custom", "TEST", Add).unwrap();
     assert!(s
         .vault
         .items
-        .contains_key(&("TEST".into(), "DevSwitch".into())));
+        .contains_key(&("TEST".into(), "devuser".into())));
 }
 
 #[test]
@@ -117,7 +122,7 @@ fn keychain_independent_consumers_collision_and_short_accounts() {
     }
     s.edit("".into(), Some(entry("one", "test", None))).unwrap();
     s.secret("one", "test", Add).unwrap();
-    let address = ("test".into(), "DevSwitch".into());
+    let address = ("test".into(), "devuser".into());
     let owner = s.vault.items[&address].clone();
     // 모의 소비자는 설정과 UUID를 모른 채 속성으로만 조회한다.
     assert_eq!(
@@ -133,11 +138,11 @@ fn keychain_independent_consumers_collision_and_short_accounts() {
     assert_eq!(view[1]["data"]["variables"][0]["label"], "test");
     s.edit("".into(), Some(entry("two", "test", None))).unwrap();
     assert!(s.secret("two", "test", Add).is_err());
-    assert!(s
-        .edit("two".into(), Some(entry("two", "test", Some("x"))))
-        .is_err());
+    s.edit("two".into(), Some(entry("two", "test", Some("x"))))
+        .unwrap();
+    s.secret("two", "test", Add).unwrap();
     saved_named(&mut s, entry("old", "test", None), Some("x"));
-    s.secret("old", "test", Add).unwrap();
+    assert!(s.secret("old", "test", Add).is_err());
     assert!(s.vault.items.contains_key(&("test".into(), "x".into())));
     assert_eq!(
         s.vault
@@ -153,7 +158,7 @@ fn keychain_independent_consumers_collision_and_short_accounts() {
     assert!(s
         .vault
         .items
-        .contains_key(&("한글.Db-key".into(), "DevSwitch".into())));
+        .contains_key(&("한글.Db-key".into(), "devuser".into())));
     assert_eq!(s.vault.items[&address], owner);
     s.vault.items.insert(address, ("foreign".into(), 42));
     let before = s.vault.items.clone();
@@ -164,8 +169,52 @@ fn keychain_independent_consumers_collision_and_short_accounts() {
 }
 
 #[test]
+fn different_accounts_cannot_reuse_a_key_within_one_set() {
+    let (_dir, mut s) = fixture();
+    let mut draft = entry("one", "TEST", Some("first"));
+    let Data::Environment { variables } = &mut draft.data else {
+        panic!()
+    };
+    let Variable::Keychain(mut duplicate) = variables[0].clone() else {
+        panic!()
+    };
+    duplicate.account = Some("second".into());
+    variables.push(Variable::Keychain(duplicate));
+    assert!(s.edit("".into(), Some(draft)).unwrap_err().contains("중복"));
+    assert!(s.vault.items.is_empty());
+}
+
+#[test]
+fn keychain_draft_account_survives_restart_but_not_unregister() {
+    let (dir, mut s) = fixture();
+    s.edit("".into(), Some(entry("one", "test", Some("custom"))))
+        .unwrap();
+    drop(s);
+    let mut s = Session::open(dir.path().into(), Fake::default()).unwrap();
+    assert_eq!(
+        s.rows().unwrap()[1]["data"]["variables"][0]["account"],
+        "custom"
+    );
+    assert!(s
+        .change_secret("one", "test", Add, Some("override".into()))
+        .is_err());
+    s.secret("one", "test", Add).unwrap();
+    assert!(s
+        .vault
+        .items
+        .contains_key(&("test".into(), "custom".into())));
+    s.secret("one", "test", Remove).unwrap();
+    assert!(s.rows().unwrap()[1]["data"]["variables"][0]["account"].is_null());
+    s.secret("one", "test", Add).unwrap();
+    assert!(s
+        .vault
+        .items
+        .contains_key(&("test".into(), "devuser".into())));
+}
+
+#[test]
 fn keychain_v023_interrupted_migration_retries_at_the_saved_address() {
-    for account in [None, Some("other")] {
+    for account in [None, Some("other"), Some("DevSwitch")] {
         let (dir, mut s) = fixture();
         let mut pending = entry("one", "test", account);
         let Data::Environment { variables } = &mut pending.data else {
@@ -189,6 +238,9 @@ fn keychain_v023_interrupted_migration_retries_at_the_saved_address() {
         let address = account.unwrap_or("test");
         assert_eq!(row["migrationAccount"], address);
         let before = s.config.clone();
+        assert!(s
+            .change_secret("one", "test", Migrate, Some("retarget".into()))
+            .is_err());
         s.secret("one", "test", Migrate).unwrap();
         assert!(s.config == before);
         assert_eq!(s.vault.items.len(), 2);
@@ -224,9 +276,9 @@ fn keychain_migration_keeps_legacy_until_separate_authentication() {
     s.secret("one", "test", Replace).unwrap();
     assert_eq!(
         s.rows().unwrap()[1]["data"]["variables"][0]["migrationAccount"],
-        "DevSwitch"
+        "devuser"
     );
-    let target = ("test".to_string(), "DevSwitch".to_string());
+    let target = ("test".to_string(), "devuser".to_string());
     s.vault.items.insert(target.clone(), ("foreign".into(), 99));
     assert!(s.secret("one", "test", Migrate).is_err());
     assert_eq!(s.vault.items.remove(&target).unwrap().1, 99);
@@ -269,7 +321,7 @@ fn keychain_migration_keeps_legacy_until_separate_authentication() {
     assert_eq!(s.vault.items[&legacy].1, 2);
     let v = &s.rows().unwrap()[1]["data"]["variables"][0];
     assert_eq!(v["previous"]["account"], legacy.1);
-    assert_eq!(v["account"], "DevSwitch");
+    assert_eq!(v["account"], "devuser");
     let new = s.vault.items.remove(&target).unwrap();
     assert!(s.secret("one", "test", Retire).is_err());
     s.vault.auth_error = Some(-2);
@@ -282,4 +334,91 @@ fn keychain_migration_keeps_legacy_until_separate_authentication() {
     s.secret("one", "test", Retire).unwrap();
     assert_eq!(s.vault.items.get(&target), Some(&new));
     assert!(!s.vault.items.contains_key(&legacy));
+}
+
+fn check_rollback(previous: &str) {
+    let (home, mut session) = fixture();
+    let config = home.path().join("config.json");
+    let legacy = serde_json::from_value(serde_json::json!({
+        "kind":"environment","id":"vault","name":"Vault",
+        "variables":[{"key":"SERVICE","source":"keychain","secretRef":uuid::Uuid::new_v4().to_string()}]
+    })).unwrap();
+    session.config.sets.push(legacy);
+    session.config.store(&config).unwrap();
+    let original = session.rows().unwrap()[1]["data"]["variables"][0].clone();
+    let old = (
+        original["service"].as_str().unwrap().to_owned(),
+        original["account"].as_str().unwrap().to_owned(),
+    );
+    session
+        .vault
+        .items
+        .insert(old.clone(), ("DevSwitch:v1:SERVICE".into(), 1));
+    session
+        .change_secret("vault", "SERVICE", Migrate, Some("custom".into()))
+        .unwrap();
+    let active = ("SERVICE".into(), "custom".into());
+    assert!(session.vault.items.contains_key(&active));
+    match previous {
+        "registered" => {
+            session.secret("vault", "SERVICE", Remove).unwrap();
+            assert_eq!(session.vault.items.len(), 1);
+            assert!(session.vault.items.contains_key(&old));
+            assert_eq!(
+                session.rows().unwrap()[1]["data"]["variables"][0]["account"],
+                original["account"]
+            );
+            return;
+        }
+        "missing" => {
+            session.vault.items.remove(&old);
+        }
+        "unknown" => session.vault.items.get_mut(&old).unwrap().0 = "unrelated".into(),
+        _ => unreachable!(),
+    }
+    assert_eq!(
+        session.rows().unwrap()[1]["data"]["variables"][0]["previous"]["state"],
+        previous
+    );
+    let before = session.vault.items.clone();
+    let saved = fs::read(&config).unwrap();
+    assert!(session.secret("vault", "SERVICE", Remove).is_err());
+    assert_eq!(session.vault.items, before);
+    assert_eq!(fs::read(config).unwrap(), saved);
+}
+
+#[test]
+fn regression_rollback_retains_verified_legacy_entry() {
+    check_rollback("registered");
+}
+
+#[test]
+fn regression_rollback_blocks_missing_legacy_entry() {
+    check_rollback("missing");
+}
+
+#[test]
+fn regression_rollback_blocks_foreign_legacy_entry() {
+    check_rollback("unknown");
+}
+
+#[test]
+fn regression_foreign_replacement_blocks_set_deletion() {
+    let (_home, mut session) = fixture();
+    session
+        .edit(
+            String::new(),
+            Some(entry("vault", "SERVICE", Some("client"))),
+        )
+        .unwrap();
+    session.secret("vault", "SERVICE", Add).unwrap();
+    session.vault.items.values_mut().next().unwrap().0 = "external".into();
+    let before = session.vault.items.clone();
+    assert!(session.secret("vault", "SERVICE", Remove).is_err());
+    assert!(session.edit("vault".into(), None).is_err());
+    assert_eq!(session.vault.items, before);
+    assert_eq!(
+        session.rows().unwrap()[1]["data"]["variables"][0]["state"],
+        "unknown"
+    );
 }

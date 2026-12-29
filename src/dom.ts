@@ -79,7 +79,7 @@ export function toggleFor(row: Row, switchSet: (row: Row) => void) {
   toggle.disabled = row.attention;
   return toggle;
 }
-export function confirmAction(message: string, accept: string, run: () => void) {
+export function confirmAction(message: string, accept: string, run: () => void, field?: HTMLElement) {
   const dialog = element("dialog");
   const actions = element("div", "", "actions");
   actions.append(
@@ -93,7 +93,9 @@ export function confirmAction(message: string, accept: string, run: () => void) 
       "danger",
     ),
   );
-  dialog.append(element("p", message), actions);
+  dialog.append(element("p", message));
+  if (field) dialog.append(field);
+  dialog.append(actions);
   dialog.onclose = () => dialog.remove();
   document.body.append(dialog);
   dialog.showModal();

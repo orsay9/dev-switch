@@ -43,42 +43,55 @@ export function addSecret(
   draft: { dirty: boolean },
   output: HTMLOutputElement,
   perform: Perform,
+  defaultAccount: string,
 ) {
   const pair = element("div", "", "pair secret");
   const key = input("비밀키 이름", initial?.key ?? "");
+  const account = input("계정", "");
+  account.className = "account";
+  account.autocapitalize = "off";
+  const field = element("label", "계정", "account-field");
+  field.append(account);
   list.append(pair);
   let last: Secret | undefined;
   function update(v?: Secret) {
     if (!pair.parentElement || (last && JSON.stringify(last) === JSON.stringify(v))) return;
+    const state = v?.state;
+    // 실시간 상태 조회가 미등록 행의 입력을 덮어쓰지 않도록 한다.
+    if (state !== "empty" || last?.state !== "empty") account.value = v?.account ?? defaultAccount;
     last = v;
     pair.replaceChildren();
-    const state = v?.state;
-    key.readOnly = !!state && state !== "empty";
-    pair.append(key, element("small", state ? states[state] : "저장 후 등록"));
+    key.readOnly = account.readOnly = !!state && state !== "empty";
+    pair.append(key, field, element("small", state ? states[state] : "저장 후 등록"));
     function operate(op: Operation) {
       if (!id || !v) return;
       if (draft.dirty) {
         output.textContent = "세트 변경을 먼저 저장하세요.";
         return;
       }
-      const run = () => perform(() => invoke("secret", { id, key: v.key, op }),
+      const run = (migrationAccount?: string) => perform(() => invoke("secret", { id, key: v.key, op, migrationAccount }),
         op === "remove" || op === "retire" ? "Keychain 등록을 해제했습니다." :
         op === "migrate" ? "새 형식으로 등록했습니다. 기존 항목도 유지됩니다." : "Keychain에 저장했습니다.");
       if (op === "migrate") {
         const old = v.previous ?? v;
-        if (!v.migrationAccount) {
-          output.textContent = "새 조회 주소를 확인할 수 없습니다. 다시 시도하세요.";
-          return;
-        }
-        confirmAction(`기존 주소 ‘${old.service}’ / ‘${old.account}’은 유지됩니다. 새 Service ‘${v.key}’, Account ‘${v.migrationAccount}’에 비밀값을 다시 입력하고 본인 인증을 진행합니다. 연동 앱의 조회 주소도 갱신하세요.`, "새 형식으로 등록", run);
+        const next = input("새 계정", v.migrationAccount ?? "");
+        next.readOnly = !!v.previous;
+        const label = element("label", "새 계정", "account-field");
+        label.append(next);
+        confirmAction(`기존 주소 ‘${old.service}’ / ‘${old.account}’은 유지됩니다. 새 Service ‘${v.key}’에 비밀값을 다시 입력하고 본인 인증을 진행합니다. 연동 앱의 조회 주소도 갱신하세요.`,
+          "새 형식으로 등록", () => run(next.readOnly ? undefined : next.value), label);
       } else if (op === "retire") {
         confirmAction("연동 앱에서 새 주소로 조회되는 것을 확인했나요? 기존 주소를 사용하는 앱은 더 이상 이전 항목을 읽을 수 없습니다.", "기존 등록 해제", run);
       } else void run();
     }
+    if (state === "unknown")
+      pair.append(element("small", "접근 권한과 같은 위치·계정의 다른 항목을 확인하세요. 등록 정보는 유지됩니다.", "warning"));
     if (state && state !== "unknown") {
       if (state === "registered") pair.append(button("교체…", () => operate("replace"), "replace"));
       else if (!v?.legacy && !v?.previous) pair.append(button("등록…", () => operate("add"), "register"));
-      if (state !== "empty")
+      if (v?.previous && v.previous.state !== "registered")
+        pair.append(element("small", "기존 항목을 확인할 수 없어 새 등록을 해제할 수 없습니다.", "warning"));
+      else if (state !== "empty")
         pair.append(button(v?.previous ? "새 등록 해제…" : "등록 해제…", () => operate("remove"), "unregister"));
     }
     if (v?.legacy && state === "registered" || v?.previous?.state === "registered" && state === "missing")

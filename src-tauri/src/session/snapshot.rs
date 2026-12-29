@@ -3,6 +3,8 @@ use super::*;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_account: Option<String>,
     data_folder: String,
     migration_notice: Option<String>,
     selected_profile: Option<String>,
@@ -115,7 +117,7 @@ impl<E: Environment> Session<E> {
                     "id":set.id,"name":set.name,"kind":"hosts","data":set.data,
                     "aliases":set.host_aliases()?.into_keys().collect::<Vec<_>>(),
                     "restoreOnQuit":set.restore_on_quit,
-                    "enabled":enabled,"editLocked":edit_locked,"attention":issue.is_some(),
+                    "enabled":enabled,"editLocked":edit_locked,"attention":issue.is_some() || (enabled && self.errors.contains_key(&set.id)),
                     "message":issue.or(self.errors.get(&set.id))
                 }));
                 continue;
@@ -158,7 +160,7 @@ impl<E: Environment> Session<E> {
             rows.push(serde_json::json!({
                 "id":set.id,"name":set.name,"kind":"environment","data":self.view(set)?,
                 "restoreOnQuit":set.restore_on_quit,
-                "enabled":active.is_some(),"attention":!issues.is_empty(),"message":message,
+                "enabled":active.is_some(),"attention":!issues.is_empty() || (active.is_some() && self.errors.contains_key(&set.id)),"message":message,
                 "editLocked":active.is_some() || (!set.locked() && journal_error.is_some())
             }));
         }
@@ -190,6 +192,7 @@ impl<E: Environment> Session<E> {
             }
         }
         Ok(Snapshot {
+            default_account: None,
             data_folder: {
                 let root = self.path.parent().ok_or("설정 폴더 확인 실패")?;
                 match root.strip_prefix(home) {
@@ -238,6 +241,7 @@ mod tests {
     #[test]
     fn counts_global_warnings_once_and_excludes_registered_keychain() {
         let mut s = Snapshot {
+            default_account: None,
             profiles: vec![],
             data_folder: String::new(),
             migration_notice: None,

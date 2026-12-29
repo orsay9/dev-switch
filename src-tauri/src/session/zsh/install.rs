@@ -275,10 +275,12 @@ impl Pending {
     // 구버전 실행 파일을 복사하기 전에 중단된 설치는 새 바이너리로 재개할 수 없다.
     // 사용자 파일이 그대로이고 기존 설치 흔적이 전혀 없을 때만 명시적으로 취소한다.
     fn unstarted(&self, dir: &Path, rc: &Option<Vec<u8>>) -> Result<bool> {
+        if !self.enable || hash(rc) != self.before || present(&dir.join(BRIDGE))? {
+            return Ok(false);
+        }
+        // 새 경로에서 동일 버전의 실행 파일이라면 원래대로 설치 재시도를 제공한다.
         if !super::super::legacy_dir(dir)
-            || !self.enable
-            || hash(rc) != self.before
-            || present(&dir.join(BRIDGE))?
+            && self.owner.digest == <Hash>::from(Sha256::digest(executable()?))
         {
             return Ok(false);
         }
@@ -777,5 +779,40 @@ mod tests {
             failed.is_empty(),
             "zsh retry blocked after environment reset: {failed:?}"
         );
+    }
+
+    #[test]
+    fn regression_changed_binary_allows_only_untouched_pending_cancel() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("session");
+        fs::create_dir(&path).unwrap();
+        let data = b"# original\n".to_vec();
+        let digest = Sha256::digest(b"previous binary").into();
+        let after = [block(&path, &digest).as_bytes(), &data].concat();
+        let intent = Pending {
+            enable: true,
+            owner: Owner {
+                created: false,
+                digest,
+            },
+            before: hash(&Some(data.clone())),
+            after: hash(&Some(after)),
+            history: None,
+            next_history: None,
+        };
+        let record = serde_json::to_vec(&intent).unwrap();
+        create(&path, PENDING, &record, 0o600).unwrap();
+        let startup = home.path().join(".zshrc");
+        crate::config::write_fixture(&startup, &data).unwrap();
+        assert_eq!(status(&path, home.path()).unwrap(), LinkState::Unstarted);
+        assert!(configure(&path, home.path(), true).is_err());
+        fs::write(&startup, b"# changed").unwrap();
+        assert!(configure(&path, home.path(), false).is_err());
+        assert_eq!(fs::read(path.join(PENDING)).unwrap(), record);
+        assert_eq!(fs::read(&startup).unwrap(), b"# changed");
+        fs::write(&startup, &data).unwrap();
+        configure(&path, home.path(), false).unwrap();
+        assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+        assert_eq!(fs::read(startup).unwrap(), data);
     }
 }
